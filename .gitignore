@@ -1,0 +1,26 @@
+# Environment variables - NEVER commit these
+.env
+*.env
+backend/.env
+frontend/.env
+
+# Java / Maven
+backend/target/
+*.class
+*.jar
+*.war
+
+# Node
+frontend/node_modules/
+frontend/build/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+*.suo
+*.user
+
+# OS
+.DS_Store
+Thumbs.db

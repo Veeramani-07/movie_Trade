@@ -56,6 +56,13 @@ public class GameWebSocketController {
             Map.of("event", "PLAYER_LEFT", "username", username));
     }
 
+    @MessageMapping("/room/{roomCode}/start")
+    public void roomGameStarted(@DestinationVariable String roomCode,
+                                 @Payload Map<String, Object> payload) {
+        messagingTemplate.convertAndSend("/topic/room/" + roomCode,
+            Map.of("event", "GAME_STARTED", "gameId", payload.get("gameId")));
+    }
+
     @MessageMapping("/game/{gameId}/rank")
     public void submitRanking(@DestinationVariable Long gameId,
                                @Payload RankingRequest request) {

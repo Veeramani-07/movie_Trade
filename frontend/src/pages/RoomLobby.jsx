@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { roomAPI, gameAPI } from '../services/api';
 import { useGame } from '../context/GameContext';
-import { connectWebSocket, subscribeToRoom, sendRoomJoin, sendPlayerReady, sendPlayerLeave, disconnectWebSocket } from '../services/websocket';
+import { connectWebSocket, subscribeToRoom, sendRoomJoin, sendPlayerReady, sendPlayerLeave, sendGameStarted, disconnectWebSocket } from '../services/websocket';
 import PlayerCard from '../components/PlayerCard';
 import RoomCode from '../components/RoomCode';
 import LoadingSpinner from '../components/LoadingSpinner';
@@ -62,7 +62,8 @@ const RoomLobby = () => {
     try {
       const r = await gameAPI.create(room.id);
       setCurrentGame(r.data);
-      navigate(`/game/${r.data.id}`);
+      sendGameStarted(roomCode, r.data.id);   // tell all players in the room
+      setTimeout(() => navigate(`/game/${r.data.id}`), 300);
     } catch (e) {
       setError(e.response?.data?.error || 'Failed to start game');
       setStarting(false);

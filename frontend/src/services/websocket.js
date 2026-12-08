@@ -68,6 +68,14 @@ export const sendPlayerLeave = (roomCode, playerToken) => {
   });
 };
 
+export const sendGameStarted = (roomCode, gameId) => {
+  if (!stompClient?.connected) return;
+  stompClient.publish({
+    destination: `/app/room/${roomCode}/start`,
+    body: JSON.stringify({ gameId }),
+  });
+};
+
 export const sendRanking = (gameId, movieId, rankPosition, playerToken) => {
   if (!stompClient?.connected) return;
   stompClient.publish({

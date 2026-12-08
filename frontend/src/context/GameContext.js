@@ -7,11 +7,12 @@ export const GameProvider = ({ children }) => {
   const [username, setUsername] = useState(() => sessionStorage.getItem('username') || null);
   const [currentRoom, setCurrentRoom] = useState(null);
   const [currentGame, setCurrentGame] = useState(null);
-  const [isHost, setIsHost] = useState(false);
+  const [isHost, setIsHost] = useState(() => sessionStorage.getItem('isHost') === 'true');
 
   const savePlayer = useCallback((token, name, host = false) => {
     sessionStorage.setItem('playerToken', token);
     sessionStorage.setItem('username', name);
+    sessionStorage.setItem('isHost', String(host));
     setPlayerToken(token);
     setUsername(name);
     setIsHost(host);
@@ -20,6 +21,7 @@ export const GameProvider = ({ children }) => {
   const clearPlayer = useCallback(() => {
     sessionStorage.removeItem('playerToken');
     sessionStorage.removeItem('username');
+    sessionStorage.removeItem('isHost');
     setPlayerToken(null);
     setUsername(null);
     setCurrentRoom(null);

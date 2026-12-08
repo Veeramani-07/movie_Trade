@@ -10,7 +10,7 @@ import LoadingSpinner from '../components/LoadingSpinner';
 const RoomLobby = () => {
   const { roomCode } = useParams();
   const navigate = useNavigate();
-  const { playerToken, username, isHost, setCurrentRoom, setCurrentGame } = useGame();
+  const { playerToken, username, setCurrentRoom, setCurrentGame } = useGame();
 
   const [room, setRoom] = useState(null);
   const [players, setPlayers] = useState([]);
@@ -49,8 +49,8 @@ const RoomLobby = () => {
   }, [roomCode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleReady = async () => {
-    const currentPlayer = players.find(p => p.username === username);
-    const newReady = !currentPlayer?.isReady;
+    const me = players.find(p => p.username === username);
+    const newReady = !me?.isReady;
     sendPlayerReady(roomCode, playerToken, newReady);
     try { await roomAPI.setReady(newReady); } catch {}
     setPlayers(prev => prev.map(p => p.username === username ? { ...p, isReady: newReady } : p));
@@ -76,7 +76,7 @@ const RoomLobby = () => {
   };
 
   if (loading) return <div className="min-h-screen bg-black pt-20 flex items-center justify-center"><LoadingSpinner message="Loading room..." /></div>;
-  if (error) return (
+  if (error && !room) return (
     <div className="min-h-screen bg-black pt-20 flex items-center justify-center">
       <div className="text-center">
         <div className="text-5xl mb-4">⚠️</div>
@@ -87,6 +87,8 @@ const RoomLobby = () => {
   );
 
   const currentPlayer = players.find(p => p.username === username);
+  // Host is decided from server data, so it survives refresh / reconnect
+  const isHost = !!currentPlayer?.isHost || room?.hostUsername === username;
   const allReady = players.length > 1 && players.every(p => p.isReady);
   const readyCount = players.filter(p => p.isReady).length;
 

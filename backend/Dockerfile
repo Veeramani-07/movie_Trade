@@ -19,4 +19,4 @@ COPY --from=build /app/target/*.jar app.jar
 
 EXPOSE 8080
 
-ENTRYPOINT ["sh", "-c", "echo 'Testing TiDB connection from Render...'; nc -vz -w 10 gateway01.ap-northeast-1.prod.aws.tidbcloud.com 4000; echo 'Starting Spring Boot...'; exec java -Dserver.port=${PORT:-8080} -jar app.jar"]
+ENTRYPOINT ["sh", "-c", "echo 'Testing TiDB IP 1...'; nc -vz -w 10 15.197.187.188 4000; echo 'Testing TiDB IP 2...'; nc -vz -w 10 3.33.180.197 4000; echo 'Starting Spring Boot...'; exec java -Dserver.port=${PORT:-8080} -jar app.jar"]

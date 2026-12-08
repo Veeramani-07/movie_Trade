@@ -66,6 +66,9 @@ const Home = () => {
             <Link to="/join" className="btn-secondary text-lg py-4 px-10 rounded-xl">
               🔗 Join Room
             </Link>
+            <Link to="/auction" className="btn-gold text-lg py-4 px-10 rounded-xl">
+              🔨 Movie Auction
+            </Link>
           </div>
         </div>
 

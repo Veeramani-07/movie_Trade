@@ -10,6 +10,8 @@ import BlindRanking from './pages/BlindRanking';
 import GameResults from './pages/GameResults';
 import Explore from './pages/Explore';
 import Leaderboard from './pages/Leaderboard';
+import AuctionHome from './pages/AuctionHome';
+import AuctionRoom from './pages/AuctionRoom';
 
 function App() {
   return (
@@ -26,6 +28,8 @@ function App() {
           <Route path="/results/:gameId" element={<GameResults />} />
           <Route path="/explore" element={<Explore />} />
           <Route path="/leaderboard" element={<Leaderboard />} />
+          <Route path="/auction" element={<AuctionHome />} />
+          <Route path="/auction/:roomCode" element={<AuctionRoom />} />
           <Route path="*" element={
             <div className="min-h-screen bg-black flex items-center justify-center text-center px-4">
               <div>

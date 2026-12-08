@@ -1,0 +1,65 @@
+package com.tamilcinema.controller;
+
+import com.tamilcinema.service.AuctionService;
+import com.tamilcinema.service.AuctionService.*;
+import org.springframework.http.ResponseEntity;
+import org.springframework.messaging.simp.SimpMessagingTemplate;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/api/auction")
+public class AuctionController {
+
+    private final AuctionService auctionService;
+    private final SimpMessagingTemplate messagingTemplate;
+
+    public AuctionController(AuctionService auctionService, SimpMessagingTemplate messagingTemplate) {
+        this.auctionService = auctionService;
+        this.messagingTemplate = messagingTemplate;
+    }
+
+    public static class BidRequest { public Long amount; }
+
+    @PostMapping("/create")
+    public ResponseEntity<AuctionRoomResponse> create(@RequestBody CreateAuctionRequest req) {
+        return ResponseEntity.ok(auctionService.createRoom(req));
+    }
+
+    @PostMapping("/join")
+    public ResponseEntity<AuctionRoomResponse> join(@RequestBody JoinAuctionRequest req) {
+        AuctionRoomResponse res = auctionService.joinRoom(req);
+        broadcast(res.roomCode, auctionService.getState(res.roomCode));   // lobby updates for everyone
+        return ResponseEntity.ok(res);
+    }
+
+    @GetMapping("/{code}")
+    public ResponseEntity<AuctionRoomResponse> getRoom(@PathVariable String code) {
+        return ResponseEntity.ok(auctionService.getRoomByCode(code));
+    }
+
+    @GetMapping("/{code}/state")
+    public ResponseEntity<AuctionStateDto> getState(@PathVariable String code) {
+        return ResponseEntity.ok(auctionService.getState(code));
+    }
+
+    @PostMapping("/{code}/start")
+    public ResponseEntity<AuctionStateDto> start(@PathVariable String code,
+                                                 @RequestHeader("X-Auction-Token") String token) {
+        AuctionStateDto state = auctionService.startAuction(code, token);
+        broadcast(state.roomCode, state);
+        return ResponseEntity.ok(state);
+    }
+
+    @PostMapping("/{code}/bid")
+    public ResponseEntity<AuctionStateDto> bid(@PathVariable String code,
+                                               @RequestHeader("X-Auction-Token") String token,
+                                               @RequestBody BidRequest req) {
+        AuctionStateDto state = auctionService.placeBid(code, token, req.amount);
+        broadcast(state.roomCode, state);
+        return ResponseEntity.ok(state);
+    }
+
+    private void broadcast(String roomCode, AuctionStateDto state) {
+        messagingTemplate.convertAndSend("/topic/auction/" + roomCode, state);
+    }
+}

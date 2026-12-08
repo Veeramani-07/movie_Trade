@@ -44,6 +44,15 @@ export const subscribeToGame = (gameId, callback) => {
   });
 };
 
+export const subscribeToAuction = (roomCode, callback) => {
+  if (!stompClient?.connected) return;
+  const key = `auction_${roomCode}`;
+  if (subscriptions[key]) subscriptions[key].unsubscribe();
+  subscriptions[key] = stompClient.subscribe(`/topic/auction/${roomCode}`, msg => {
+    callback(JSON.parse(msg.body));
+  });
+};
+
 export const sendRoomJoin = (roomCode, username) => {
   if (!stompClient?.connected) return;
   stompClient.publish({

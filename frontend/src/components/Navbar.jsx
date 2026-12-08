@@ -25,6 +25,7 @@ const Navbar = () => {
           <Link to="/" className="text-gray-400 hover:text-white transition-colors text-sm font-medium">Home</Link>
           <Link to="/create" className="text-gray-400 hover:text-white transition-colors text-sm font-medium">Create Game</Link>
           <Link to="/join" className="text-gray-400 hover:text-white transition-colors text-sm font-medium">Join Game</Link>
+          <Link to="/auction" className="text-yellow-400 hover:text-yellow-300 transition-colors text-sm font-semibold">🔨 Auction</Link>
           <Link to="/explore" className="text-gray-400 hover:text-white transition-colors text-sm font-medium">Explore</Link>
           <Link to="/leaderboard" className="text-gray-400 hover:text-white transition-colors text-sm font-medium">Leaderboard</Link>
         </div>
@@ -44,7 +45,7 @@ const Navbar = () => {
 
       {menuOpen && (
         <div className="md:hidden bg-gray-900 border-t border-gray-800 px-4 py-3 flex flex-col gap-3">
-          {[['/', 'Home'], ['/create', 'Create Game'], ['/join', 'Join Game'], ['/explore', 'Explore'], ['/leaderboard', 'Leaderboard']].map(([path, label]) => (
+          {[['/', 'Home'], ['/create', 'Create Game'], ['/join', 'Join Game'], ['/auction', '🔨 Auction'], ['/explore', 'Explore'], ['/leaderboard', 'Leaderboard']].map(([path, label]) => (
             <Link key={path} to={path} className="text-gray-300 hover:text-white py-1" onClick={() => setMenuOpen(false)}>{label}</Link>
           ))}
         </div>

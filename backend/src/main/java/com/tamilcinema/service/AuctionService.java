@@ -117,35 +117,35 @@ public class AuctionService {
 
     // ── Room management ───────────────────────────────────────────────────────
 
-    @Transactional
-    public AuctionRoomResponse createRoom(CreateAuctionRequest req) {
-        if (req.username == null || req.username.trim().isEmpty())
-            throw new IllegalStateException("Username is required");
+  @Transactional
+public AuctionRoomResponse createRoom(CreateAuctionRequest req) {
+    if (req.username == null || req.username.trim().isEmpty())
+        throw new IllegalStateException("Username is required");
 
-        AuctionRoom room = new AuctionRoom();
-        room.setRoomCode(generateCode());
-        room.setRoomName(req.roomName == null || req.roomName.trim().isEmpty() ? "Movie Auction" : req.roomName.trim());
-        room.setLanguage(req.language != null ? req.language : "ta");
-        room.setGenreIds(req.genreIds);
-        room.setTotalMovies(clamp(req.totalMovies, 5, 30, 10));
-        room.setBudgetPerPlayer(req.budgetPerPlayer != null && req.budgetPerPlayer >= 20 ? req.budgetPerPlayer : 100L);
-        room.setBidDurationSeconds(clamp(req.bidDurationSeconds, 10, 60, 20));
-        room.setMaxPlayers(clamp(req.maxPlayers, 2, 20, 8));
+    AuctionRoom room = new AuctionRoom();
+    room.setRoomCode(generateCode());
+    room.setRoomName(req.roomName == null || req.roomName.trim().isEmpty() ? "Movie Auction" : req.roomName.trim());
+    room.setLanguage(req.language != null ? req.language : "ta");
+    room.setGenreIds(req.genreIds);
+    room.setTotalMovies(clamp(req.totalMovies, 5, 100, 10));   // was 30, now 100
+    room.setBudgetPerPlayer(req.budgetPerPlayer != null && req.budgetPerPlayer >= 20 ? req.budgetPerPlayer : 100L);
+    room.setBidDurationSeconds(clamp(req.bidDurationSeconds, 10, 60, 20));
+    room.setMaxPlayers(clamp(req.maxPlayers, 2, 20, 8));
 
-        String hostToken = UUID.randomUUID().toString();
-        room.setHostPlayerToken(hostToken);
-        room = auctionRoomRepository.save(room);
+    String hostToken = UUID.randomUUID().toString();
+    room.setHostPlayerToken(hostToken);
+    room = auctionRoomRepository.save(room);
 
-        AuctionPlayer host = new AuctionPlayer();
-        host.setUsername(req.username.trim());
-        host.setPlayerToken(hostToken);
-        host.setAuctionRoom(room);
-        host.setIsHost(true);
-        host.setRemainingBudget(room.getBudgetPerPlayer());
-        auctionPlayerRepository.save(host);
+    AuctionPlayer host = new AuctionPlayer();
+    host.setUsername(req.username.trim());
+    host.setPlayerToken(hostToken);
+    host.setAuctionRoom(room);
+    host.setIsHost(true);
+    host.setRemainingBudget(room.getBudgetPerPlayer());
+    auctionPlayerRepository.save(host);
 
-        return buildRoomResponse(room, hostToken, true);
-    }
+    return buildRoomResponse(room, hostToken, true);
+}
 
     @Transactional
     public AuctionRoomResponse joinRoom(JoinAuctionRequest req) {

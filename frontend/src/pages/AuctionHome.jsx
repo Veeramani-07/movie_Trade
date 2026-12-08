@@ -90,7 +90,7 @@ const AuctionHome = () => {
               </div>
               <div>
                 <label className="text-gray-400 text-sm mb-1 block">Items to auction</label>
-                {select(totalMovies, setTotalMovies, [[6, '6'], [10, '10'], [15, '15'], [20, '20']])}
+                {select(totalMovies, setTotalMovies, [[6, '6'], [10, '10'], [15, '15'], [20, '20'],[40, '40'],[50, '50'],[75, '75'],[100, '100']])}
               </div>
               <div>
                 <label className="text-gray-400 text-sm mb-1 block">Purse each</label>

@@ -10,6 +10,8 @@ const LANGUAGES = [
   { code: 'hi', label: 'Hindi' },
 ];
 
+const PAGE_SIZE = 24;
+
 const Explore = () => {
   const [movies, setMovies] = useState([]);
   const [genres, setGenres] = useState([]);
@@ -33,14 +35,20 @@ const Explore = () => {
         language: selectedLanguage,
         genreId: selectedGenre?.id,
         page: currentPage,
-        size: 24,
+        size: PAGE_SIZE,
       });
       const newMovies = r.data.content || r.data || [];
       setMovies(reset ? newMovies : prev => [...prev, ...newMovies]);
-      setHasMore(newMovies.length === 24);
+
+      // Spring Page 'last' flag irundha adha use pannu.
+      // Illana, movies vandha varaikkum Load More kaattu.
+      const isLast = r.data.last !== undefined ? r.data.last : newMovies.length === 0;
+      setHasMore(!isLast && newMovies.length > 0);
+
       if (reset) setPage(1); else setPage(p => p + 1);
     } catch {
       if (reset) setMovies([]);
+      setHasMore(false);
     } finally {
       setLoading(false);
     }
@@ -73,7 +81,11 @@ const Explore = () => {
             onKeyDown={e => e.key === 'Enter' && handleSearch()}
           />
           <button onClick={handleSearch} className="btn-primary px-6">Search</button>
-          {searchQuery && <button onClick={() => { setSearchQuery(''); fetchMovies(true); }} className="btn-secondary px-4">Clear</button>}
+          {searchQuery && (
+            <button onClick={() => { setSearchQuery(''); fetchMovies(true); }} className="btn-secondary px-4">
+              Clear
+            </button>
+          )}
         </div>
 
         {/* Language Filter */}

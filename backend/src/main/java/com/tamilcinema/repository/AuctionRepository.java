@@ -6,7 +6,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import java.util.List;
 
-public interface AuctionBidRepository extends JpaRepository<AuctionBid, Long> {
+public interface AuctionRepository extends JpaRepository<AuctionBid, Long> {
     List<AuctionBid> findByAuctionRoomIdOrderByMovieSlotAsc(Long roomId);
     List<AuctionBid> findByWinnerId(Long playerId);
 

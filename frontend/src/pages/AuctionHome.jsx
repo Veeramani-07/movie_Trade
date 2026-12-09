@@ -3,8 +3,10 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { auctionAPI } from '../services/api';
 
 const LANGS = [['ta', 'Tamil'], ['te', 'Telugu'], ['ml', 'Malayalam'], ['kn', 'Kannada'], ['hi', 'Hindi']];
-const YEAR_FROM = [['', 'Any year'], ['1980', '1980 and after'], ['1990', '1990 and after'], ['2000', '2000 and after'], ['2010', '2010 and after'], ['2020', '2020 and after']];
-const YEAR_TO = [['', 'No limit'], ['1989', 'Up to 1989'], ['1999', 'Up to 1999'], ['2009', 'Up to 2009'], ['2019', 'Up to 2019']];
+const NOW_YEAR = new Date().getFullYear();
+const YEAR_LIST = Array.from({ length: NOW_YEAR - 1950 + 1 }, (_, i) => String(NOW_YEAR - i));
+const YEAR_FROM = [['', 'Any year'], ...YEAR_LIST.map(y => [y, y])];
+const YEAR_TO = [['', 'Up to now'], ...YEAR_LIST.map(y => [y, y])];
 const SHUFFLES = [
   ['RANDOM', 'Random'],
   ['HIGH_TO_LOW', 'Best first'],
@@ -137,7 +139,7 @@ const AuctionHome = () => {
                 </select>
               </div>
               <div>
-                <label className="text-gray-400 text-sm mb-1 block">Movies released</label>
+                <label className="text-gray-400 text-sm mb-1 block">Movies released from</label>
                 <select className="input-field" value={yearFrom} onChange={e => setYearFrom(e.target.value)}><Opts options={YEAR_FROM} /></select>
               </div>
               <div>
@@ -167,7 +169,7 @@ const AuctionHome = () => {
                 </select>
               </div>
             </div>
-            <p className="text-gray-600 text-xs">The year range applies to movies. Every bid adds 5 seconds (timer never goes above 30s).</p>
+            <p className="text-gray-600 text-xs">Pick any years. Only movies with a real rating and enough reviews are used, they match your category closely, and a new auction gets different items. Every bid adds 5 seconds (timer never goes above 30s).</p>
             <button onClick={create} disabled={loading} className="btn-gold w-full">
               {loading ? 'Please wait...' : '🔨 Create Auction'}
             </button>

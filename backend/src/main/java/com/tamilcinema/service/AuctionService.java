@@ -13,7 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.io.InputStream;
 import java.time.LocalDateTime;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.*;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -31,6 +31,21 @@ public class AuctionService {
     private static final long KEEP_COMPLETED_MS = 60L * 60 * 1000;
     private static final long CACHE_TTL_MS = 5L * 60 * 1000;
     private static final long HUNDRED_CR_USD = 12_000_000L; // about 100 crore rupees
+    private static final int MIN_VOTES = 5;                 // movies with fewer reviews count as "rating n/a"
+    private static final int MIN_RELEVANCE = 80;            // an item must be at least 80% like the category
+    private static final double PRIOR_VOTES = 100.0;        // weight used to turn reviews into power
+    private static final int WARM_PAGES = 3;                // TMDB pages fetched per background run
+    private static final long WARM_COOLDOWN_MS = 30L * 60 * 1000;
+    private static final Map<String, String[]> GENRE_CONFLICTS = Map.of(
+            "movie_love", new String[]{"Horror", "War", "Crime"},
+            "movie_action", new String[]{"Animation"},
+            "movie_comedy", new String[]{"Horror", "War", "Crime"},
+            "movie_thriller", new String[]{"Comedy", "Romance", "Animation"},
+            "movie_horror", new String[]{"Comedy", "Romance", "Animation"},
+            "movie_family", new String[]{"Horror", "Crime", "War", "Thriller", "Action"});
+    private static final Map<String, String> TMDB_GENRE_IDS = Map.of(
+            "romance", "10749", "action", "28", "comedy", "35", "thriller", "53", "horror", "27",
+            "family", "10751", "drama", "18", "animation", "16");
     private static final Set<String> SHUFFLES = Set.of(
             "RANDOM", "HIGH_TO_LOW", "LOW_TO_HIGH", "NEWEST_FIRST", "OLDEST_FIRST", "MIXED_TIERS");
     private static final Pattern SEQUEL = Pattern.compile(
@@ -47,6 +62,16 @@ public class AuctionService {
     private final Map<String, CachedPool> poolCache = new ConcurrentHashMap<>();
     private volatile People peopleCache;
     private final Map<String, List<String>> seed;
+
+    // background fetching of more movies (one thread, so TMDB is never hit in parallel)
+    private final ExecutorService feeder = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "auction-feeder");
+        t.setDaemon(true);
+        return t;
+    });
+    private final Map<String, Future<?>> warming = new ConcurrentHashMap<>();   // room code -> running fetch
+    private final Map<String, Long> warmedAt = new ConcurrentHashMap<>();
+    private final Map<String, Integer> nextPage = new ConcurrentHashMap<>();
 
     public AuctionService(AuctionRoomRepository auctionRoomRepository,
                           AuctionPlayerRepository auctionPlayerRepository,
@@ -92,6 +117,7 @@ public class AuctionService {
         public String type; public String name; public String imagePath;
         public String subtitle; public Integer power; public Long basePrice; public Integer year;
         public Integer round = 1;   // 2 or more = this item came back because it was unsold
+        public String key;          // m:<movie id> or p:<name>, used so the next auction is different
     }
 
     public static class SoldItemDto {
@@ -209,6 +235,9 @@ public class AuctionService {
         host.setRemainingBudget(room.getBudgetPerPlayer());
         auctionPlayerRepository.save(host);
 
+        // fetch more movies for this category and year range in the background, so the auction has fresh ones
+        warmUp(room.getRoomCode(), room.getLanguage(), room.getCategoryId(), room.getYearFrom(), room.getYearTo(), false);
+
         return buildRoomResponse(room, hostToken, true);
     }
 
@@ -245,7 +274,6 @@ public class AuctionService {
 
     // ── Auction flow ──────────────────────────────────────────────────────────
 
-    @Transactional
     public AuctionStateDto startAuction(String roomCode, String hostToken) {
         AuctionRoom room = findRoom(roomCode);
         AuctionPlayer host = auctionPlayerRepository.findByPlayerToken(hostToken)
@@ -260,8 +288,20 @@ public class AuctionService {
         room.setTotalMovies(perPlayer * players);   // buildLots uses this as the number of items to pick
 
         LotsResult res = buildLots(room);
+        if (res.lots.size() < players) {
+            // not enough matching items yet: wait a little for the background fetch from TMDB, then try again
+            Future<?> f = warming.get(room.getRoomCode());
+            if (f == null || f.isDone()) {
+                warmUp(room.getRoomCode(), room.getLanguage(), room.getCategoryId(), room.getYearFrom(), room.getYearTo(), true);
+                f = warming.get(room.getRoomCode());
+            }
+            waitFor(f, 8000);
+            poolCache.clear();
+            res = buildLots(room);
+        }
         if (res.lots.isEmpty())
-            throw new IllegalStateException("No items found for these filters. Try another language, category or year range.");
+            throw new IllegalStateException("No \"" + AuctionCategories.get(room.getCategoryId()).label
+                    + "\" items found for these settings yet. We are fetching more from TMDB: wait about 30 seconds and press Start again, or widen the year range.");
 
         // every player buys the same number of items
         int quota = Math.min(perPlayer, res.lots.size() / players);
@@ -270,6 +310,9 @@ public class AuctionService {
         if (quota < perPlayer)
             res.notices.add("Only enough items for " + quota + " per player, so every player buys " + quota + ".");
         res.lots = new ArrayList<>(res.lots.subList(0, quota * players));
+        // remember these items, so the next auction in this language gets different ones
+        String keys = res.lots.stream().map(l -> l.key).filter(Objects::nonNull).collect(Collectors.joining(","));
+        room.setLotKeys(keys.length() > 3900 ? keys.substring(0, keys.lastIndexOf(',', 3900)) : keys);
         long maxBase = res.lots.stream().mapToLong(l -> l.basePrice).max().orElse(8L);
         if (room.getBudgetPerPlayer() < quota * maxBase)
             throw new IllegalStateException("Purse is too small for " + quota + " items each. Create the auction with a bigger purse.");
@@ -416,7 +459,7 @@ public class AuctionService {
             dto.roomCode = room.getRoomCode();
             dto.phase = room.getStatus().name();
             dto.paused = false;
-            dto.players = getPlayerResponses(room.getId());
+            dto.players = getPlayerResponses(room.getId(), room.getStatus() == AuctionRoom.AuctionStatus.COMPLETED);
             dto.soldItems = new ArrayList<>();
             dto.totalSlots = room.getTotalMovies();
             return dto;
@@ -464,7 +507,7 @@ public class AuctionService {
             AuctionLotDto again = new AuctionLotDto();
             again.type = lot.type; again.name = lot.name; again.imagePath = lot.imagePath;
             again.subtitle = lot.subtitle; again.power = lot.power; again.basePrice = lot.basePrice;
-            again.year = lot.year; again.round = (lot.round == null ? 1 : lot.round) + 1;
+            again.key = lot.key; again.year = lot.year; again.round = (lot.round == null ? 1 : lot.round) + 1;
             state.lots.add(again);
         }
         state.soldItems.add(res);
@@ -499,45 +542,37 @@ public class AuctionService {
         int total = room.getTotalMovies();
         LotsResult out = new LotsResult();
 
-        List<MovieResponse> pool = filterYears(moviePool(room.getLanguage(), parseGenre(room.getGenreIds())),
-                room.getYearFrom(), room.getYearTo());
+        // only movies that have a real rating from enough reviews (no "rating n/a" movies)
+        List<MovieResponse> all = rated(moviePool(room.getLanguage(), parseGenre(room.getGenreIds())));
+        double mean = meanRating(all);
+        List<MovieResponse> pool = filterYears(all, room.getYearFrom(), room.getYearTo());
         boolean yearActive = room.getYearFrom() != null || room.getYearTo() != null;
         Map<String, double[]> stats = personStats(pool);
+        Map<String, Integer> recency = recentKeys(room.getLanguage());
         People db = people();
 
         switch (cat.kind) {
             case "MIXED":
-                out.lots = mixedLots(pool, stats, db, total);
+                out.lots = mixedLots(pool, stats, db, total, recency, mean);
                 break;
             case "MOVIE_ALL":
-                out.lots = movieLots(pool, total, false);
+                out.lots = movieLots(pool, total, false, recency, mean);
                 break;
-            case "MOVIE_GENRE": {
-                List<MovieResponse> list = byGenre(pool, cat.arg);
-                if (list.size() < Math.min(total, 5)) {
-                    out.notices.add("Few movies match this genre, so top rated movies were added.");
-                    list = pool;
-                }
-                out.lots = movieLots(list, total, false);
+            case "MOVIE_GENRE":
+                out.lots = movieLots(byGenre(pool, cat.arg, cat.id), total, false, recency, mean);
                 break;
-            }
             case "MOVIE_METRIC": {
                 boolean[] keepOrder = new boolean[1];
                 String[] notice = new String[1];
-                List<MovieResponse> list = applyMetric(cat.arg, pool, keepOrder, notice);
-                if (list.size() < Math.min(total, 5)) {
-                    list = pool;
-                    keepOrder[0] = false;
-                    notice[0] = "Not enough data for this category in your database, so top rated movies are shown.";
-                }
-                if (notice[0] != null) out.notices.add(notice[0]);
-                out.lots = movieLots(list, total, keepOrder[0]);
+                List<MovieResponse> list = applyMetric(cat.arg, pool, keepOrder, notice, mean);
+                if (notice[0] != null && !list.isEmpty()) out.notices.add(notice[0]);
+                out.lots = movieLots(list, total, keepOrder[0], recency, mean);
                 break;
             }
             case "PEOPLE_SEED": {
                 List<Person> persons = seedPersons(cat.arg, db);
                 out.lots = personLots(persons, cat.itemType, baseFor(cat.itemType), stats, cat.label, total,
-                        yearActive, out.notices);
+                        yearActive, out.notices, recency);
                 break;
             }
             case "DIRECTOR": {
@@ -545,7 +580,7 @@ public class AuctionService {
                 for (Person p : seedPersons("director", db)) merged.putIfAbsent(p.name.toLowerCase(), p);
                 for (Director d : db.directors) addDb(merged, d.getName(), d.getProfilePath(), d.getPopularity());
                 out.lots = personLots(new ArrayList<>(merged.values()), "DIRECTOR", 6L, stats, cat.label, total,
-                        yearActive, out.notices);
+                        yearActive, out.notices, recency);
                 break;
             }
             case "ACTOR_ONE_HIT": {
@@ -559,7 +594,7 @@ public class AuctionService {
                     }
                 }
                 if (persons.size() >= 3) {
-                    out.lots = personLots(persons, "ACTOR", 8L, stats, cat.label, total, false, out.notices);
+                    out.lots = personLots(persons, "ACTOR", 8L, stats, cat.label, total, false, out.notices, recency);
                 }
                 break;
             }
@@ -567,19 +602,17 @@ public class AuctionService {
                 break;
         }
 
-        // nothing usable for this category: fall back to top rated movies
-        if (out.lots.isEmpty() && !pool.isEmpty()) {
-            out.notices.add("No data for this category yet, so top rated movies are shown.");
-            out.lots = movieLots(pool, total, false);
-        }
+        // No fallback to unrelated items: if fewer items match, the auction simply has fewer items.
         if (!out.lots.isEmpty() && out.lots.size() < total)
-            out.notices.add("Only " + out.lots.size() + " items are available for this setup.");
+            out.notices.add("Only " + out.lots.size() + " items match \"" + cat.label
+                    + "\" for these settings, so no unrelated items were added.");
 
         out.lots = orderLots(out.lots, room.getShuffleMode());
         return out;
     }
 
-    private List<AuctionLotDto> mixedLots(List<MovieResponse> pool, Map<String, double[]> stats, People db, int total) {
+    private List<AuctionLotDto> mixedLots(List<MovieResponse> pool, Map<String, double[]> stats, People db, int total,
+                                          Map<String, Integer> recency, double mean) {
         int nActors = (int) Math.round(total * 0.3);
         int nDirectors = (int) Math.round(total * 0.2);
 
@@ -593,15 +626,15 @@ public class AuctionService {
         for (Director d : db.directors) addDb(directors, d.getName(), d.getProfilePath(), d.getPopularity());
 
         List<AuctionLotDto> lots = new ArrayList<>();
-        lots.addAll(pickLots(toLots(new ArrayList<>(actors.values()), "ACTOR", 8L, stats, "Actor"), nActors));
-        lots.addAll(pickLots(toLots(new ArrayList<>(directors.values()), "DIRECTOR", 6L, stats, "Director"), nDirectors));
-        lots.addAll(movieLots(pool, total - lots.size(), false));
+        lots.addAll(pickLots(toLots(new ArrayList<>(actors.values()), "ACTOR", 8L, stats, "Actor"), nActors, recency));
+        lots.addAll(pickLots(toLots(new ArrayList<>(directors.values()), "DIRECTOR", 6L, stats, "Director"), nDirectors, recency));
+        lots.addAll(movieLots(pool, total - lots.size(), false, recency, mean));
         return lots;
     }
 
     private List<AuctionLotDto> personLots(List<Person> persons, String type, long base,
                                            Map<String, double[]> stats, String label, int total,
-                                           boolean yearActive, List<String> notices) {
+                                           boolean yearActive, List<String> notices, Map<String, Integer> recency) {
         if (persons.isEmpty()) return new ArrayList<>();
         List<Person> use = persons;
         if (yearActive) {
@@ -609,91 +642,155 @@ public class AuctionService {
             if (active.size() >= 3) use = active;
             else notices.add("The year range only applies to movies for this category.");
         }
-        return pickLots(toLots(use, type, base, stats, label), total);
+        return pickLots(toLots(use, type, base, stats, label), total, recency);
     }
 
+    /** People lots. Ratings are never shown during the auction, so the subtitle has no rating. */
     private List<AuctionLotDto> toLots(List<Person> persons, String type, long base,
                                        Map<String, double[]> stats, String label) {
         List<AuctionLotDto> lots = new ArrayList<>();
         for (Person p : persons) {
             AuctionLotDto l = new AuctionLotDto();
             l.type = type; l.name = p.name; l.imagePath = p.image; l.basePrice = base;
+            l.key = "p:" + p.name.toLowerCase();
             double[] s = stats.get(p.name);
-            String statText = null;
-            double avg = 0;
-            if (s != null && s[1] > 0) {
-                avg = s[0] / s[1];
-                statText = (int) s[1] + " films • avg ⭐ " + String.format("%.1f", avg);
-            }
+            boolean hasStats = s != null && s[1] > 0;
+            double avg = hasStats ? s[0] / s[1] : 0;
+            l.subtitle = hasStats ? (int) s[1] + (s[1] == 1 ? " film" : " films") : label;
             if (p.seedPower != null) {
                 l.power = p.seedPower;
-                l.subtitle = statText != null ? statText : label;
-            } else if (statText != null) {
+            } else if (hasStats) {
                 l.power = (int) Math.min(99, Math.round(avg * 10 + Math.min(s[1], 5)));
-                l.subtitle = statText;
             } else {
                 double pop = p.popularity == null ? 10 : p.popularity;
                 l.power = (int) Math.max(35, Math.min(95, Math.round(40 + pop * 2)));
-                l.subtitle = "Popularity " + String.format("%.1f", pop);
             }
             lots.add(l);
         }
         return lots;
     }
 
-    /** Best candidates first, a little randomness so every auction is different. */
-    private List<AuctionLotDto> pickLots(List<AuctionLotDto> lots, int n) {
+    /** Picks n lots: items not used in the last auctions first, then the ones used longest ago. */
+    private List<AuctionLotDto> pickLots(List<AuctionLotDto> lots, int n, Map<String, Integer> recency) {
         if (n <= 0 || lots.isEmpty()) return new ArrayList<>();
-        List<AuctionLotDto> sorted = new ArrayList<>(lots);
+        List<AuctionLotDto> fresh = new ArrayList<>();
+        List<AuctionLotDto> used = new ArrayList<>();
+        for (AuctionLotDto l : lots) (recency.containsKey(l.key) ? used : fresh).add(l);
+
+        List<AuctionLotDto> sorted = new ArrayList<>(fresh);
         sorted.sort((a, b) -> Integer.compare(b.power, a.power));
         List<AuctionLotDto> top = new ArrayList<>(sorted.subList(0, Math.min(sorted.size(), n * 3)));
         Collections.shuffle(top);
-        return new ArrayList<>(top.subList(0, Math.min(n, top.size())));
+        List<AuctionLotDto> out = new ArrayList<>(top.subList(0, Math.min(n, top.size())));
+
+        if (out.size() < n) {
+            used.sort((a, b) -> Integer.compare(recency.get(b.key), recency.get(a.key)));
+            for (AuctionLotDto l : used) { if (out.size() >= n) break; out.add(l); }
+        }
+        return out;
     }
 
-    private List<AuctionLotDto> movieLots(List<MovieResponse> candidates, int total, boolean keepOrder) {
+    private List<AuctionLotDto> movieLots(List<MovieResponse> candidates, int total, boolean keepOrder,
+                                          Map<String, Integer> recency, double mean) {
         List<AuctionLotDto> lots = new ArrayList<>();
-        if (total <= 0 || candidates.isEmpty()) return lots;
-        List<MovieResponse> list = new ArrayList<>(candidates);
-        if (!keepOrder) {
-            list.sort((a, b) -> Double.compare(rating(b), rating(a)));
-            list = new ArrayList<>(list.subList(0, Math.min(list.size(), total * 3)));
-            Collections.shuffle(list);
-        }
-        for (MovieResponse m : list) {
-            if (lots.size() >= total) break;
+        if (total <= 0) return lots;
+        List<MovieResponse> fresh = new ArrayList<>();
+        List<MovieResponse> used = new ArrayList<>();
+        for (MovieResponse m : candidates) {
             if (m.getTitle() == null || m.getTitle().isEmpty()) continue;
-            lots.add(movieLot(m));
+            (recency.containsKey(movieKey(m)) ? used : fresh).add(m);
         }
+
+        List<MovieResponse> chosen;
+        if (keepOrder) {
+            chosen = new ArrayList<>(fresh.subList(0, Math.min(fresh.size(), total)));   // already in metric order
+        } else {
+            fresh.sort((a, b) -> Integer.compare(moviePower(b, mean), moviePower(a, mean)));
+            List<MovieResponse> top = new ArrayList<>(fresh.subList(0, Math.min(fresh.size(), total * 3)));
+            Collections.shuffle(top);
+            chosen = new ArrayList<>(top.subList(0, Math.min(total, top.size())));
+        }
+        if (chosen.size() < total) {
+            used.sort((a, b) -> Integer.compare(recency.get(movieKey(b)), recency.get(movieKey(a))));
+            for (MovieResponse m : used) { if (chosen.size() >= total) break; chosen.add(m); }
+        }
+        for (MovieResponse m : chosen) lots.add(movieLot(m, mean));
         return lots;
     }
 
-    private AuctionLotDto movieLot(MovieResponse m) {
+    private AuctionLotDto movieLot(MovieResponse m, double mean) {
         AuctionLotDto l = new AuctionLotDto();
         l.type = "MOVIE"; l.name = m.getTitle(); l.imagePath = m.getPosterPath(); l.basePrice = 5L;
-        double r = rating(m);
-        l.power = r <= 0 ? 50 : (int) Math.round(r * 10);
+        l.power = moviePower(m, mean);
         l.year = m.getReleaseDate() == null ? null : m.getReleaseDate().getYear();
-        String y = l.year == null ? "" : l.year + " • ";
-        l.subtitle = y + (r > 0 ? "⭐ " + String.format("%.1f", r) : "Rating n/a");
+        l.key = movieKey(m);
+        String genres = m.getGenres() == null ? "" : m.getGenres().stream().filter(Objects::nonNull)
+                .sorted().limit(2).collect(Collectors.joining(" / "));
+        String year = l.year == null ? "" : String.valueOf(l.year);
+        l.subtitle = year + (!year.isEmpty() && !genres.isEmpty() ? " • " : "") + genres;
+        if (l.subtitle.isEmpty()) l.subtitle = "Movie";
         return l;
     }
 
-    // ── Movie filters ─────────────────────────────────────────────────────────
+    private String movieKey(MovieResponse m) { return "m:" + m.getId(); }
 
-    private List<MovieResponse> byGenre(List<MovieResponse> pool, String keywords) {
-        String[] keys = keywords.toLowerCase().split(",");
-        return pool.stream().filter(m -> {
-            if (m.getGenres() == null) return false;
-            for (String g : m.getGenres())
-                for (String k : keys)
-                    if (g != null && g.toLowerCase().contains(k.trim())) return true;
-            return false;
-        }).collect(Collectors.toList());
+    /**
+     * Power comes from the reviews: the rating weighted by how many people reviewed it.
+     * A 9.0 from 12 reviews counts for less than an 8.2 from 3000 reviews.
+     */
+    private int moviePower(MovieResponse m, double mean) {
+        double v = votes(m), r = rating(m);
+        double weighted = (v / (v + PRIOR_VOTES)) * r + (PRIOR_VOTES / (v + PRIOR_VOTES)) * mean;
+        return (int) Math.round(weighted * 10);
     }
 
-    private List<MovieResponse> applyMetric(String metric, List<MovieResponse> pool, boolean[] keepOrder, String[] notice) {
-        int median = medianVotes(pool);
+    /** items used in the last auctions of this language: key -> 0 (latest auction), 1, 2 ... */
+    private Map<String, Integer> recentKeys(String language) {
+        Map<String, Integer> map = new HashMap<>();
+        try {
+            int idx = 0;
+            for (AuctionRoom r : auctionRoomRepository.findTop10ByLanguageAndLotKeysIsNotNullOrderByCreatedAtDesc(language)) {
+                if (r.getLotKeys() != null)
+                    for (String k : r.getLotKeys().split(",")) if (!k.isEmpty()) map.putIfAbsent(k, idx);
+                idx++;
+            }
+        } catch (Exception ignored) {}
+        return map;
+    }
+
+    // ── Movie filters (strict: an item must really match the category) ───────
+
+    private List<MovieResponse> rated(List<MovieResponse> in) {
+        return in.stream().filter(m -> rating(m) > 0 && votes(m) >= MIN_VOTES).collect(Collectors.toList());
+    }
+
+    private double meanRating(List<MovieResponse> in) {
+        return in.stream().mapToDouble(this::rating).average().orElse(6.0);
+    }
+
+    private List<MovieResponse> byGenre(List<MovieResponse> pool, String keywords, String categoryId) {
+        String[] keys = keywords.toLowerCase().split(",");
+        String[] conflicts = GENRE_CONFLICTS.getOrDefault(categoryId, new String[0]);
+        return pool.stream().filter(m -> genreRelevance(m, keys, conflicts) >= MIN_RELEVANCE).collect(Collectors.toList());
+    }
+
+    /** 0 to 100: how close the movie is to the genre. Movies with a conflicting genre get 0. */
+    private int genreRelevance(MovieResponse m, String[] keys, String[] conflicts) {
+        List<String> gs = m.getGenres();
+        if (gs == null || gs.isEmpty()) return 0;
+        boolean match = false;
+        for (String g : gs) {
+            if (g == null) continue;
+            String low = g.toLowerCase();
+            for (String c : conflicts) if (low.contains(c.toLowerCase())) return 0;
+            for (String k : keys) if (low.contains(k.trim())) match = true;
+        }
+        if (!match) return 0;
+        return gs.size() <= 2 ? 100 : gs.size() == 3 ? 85 : 60;   // fewer genres = closer to the category
+    }
+
+    private List<MovieResponse> applyMetric(String metric, List<MovieResponse> pool, boolean[] keepOrder, String[] notice, double mean) {
+        int median = Math.max(30, medianVotes(pool));
         int thisYear = LocalDateTime.now().getYear();
         switch (metric) {
             case "BLOCKBUSTER":
@@ -702,22 +799,24 @@ public class AuctionService {
                 return pool.stream().filter(m -> revenue(m) > 0)
                         .sorted((a, b) -> Long.compare(revenue(b), revenue(a))).collect(Collectors.toList());
             }
-            case "HUNDRED_CR": {
-                keepOrder[0] = false;
+            case "HUNDRED_CR":
                 return pool.stream().filter(m -> revenue(m) >= HUNDRED_CR_USD).collect(Collectors.toList());
-            }
             case "CULT":
+                // old (10+ years), loved by reviewers (review weighted power 72+) and well voted
                 return pool.stream().filter(m -> m.getReleaseDate() != null
                         && m.getReleaseDate().getYear() <= thisYear - 10
-                        && rating(m) >= 7.0 && votes(m) >= median).collect(Collectors.toList());
-            case "FEELGOOD":
-                return byGenre(pool, "Comedy,Romance,Musical,Family,Animation").stream()
-                        .filter(m -> rating(m) >= 6.5).collect(Collectors.toList());
+                        && moviePower(m, mean) >= 72 && votes(m) >= median).collect(Collectors.toList());
+            case "FEELGOOD": {
+                String[] keys = {"comedy", "romance", "musical", "family", "animation"};
+                String[] conflicts = {"Horror", "Crime", "War", "Thriller"};
+                return pool.stream().filter(m -> rating(m) >= 6.5
+                        && genreRelevance(m, keys, conflicts) >= MIN_RELEVANCE).collect(Collectors.toList());
+            }
             case "FLOP_GOOD":
                 return pool.stream().filter(m -> m.getBudget() != null && m.getBudget() > 0
                         && revenue(m) > 0 && revenue(m) < m.getBudget() && rating(m) >= 7.0).collect(Collectors.toList());
             case "UNDERRATED":
-                return pool.stream().filter(m -> rating(m) >= 7.0 && votes(m) > 0 && votes(m) <= median)
+                return pool.stream().filter(m -> rating(m) >= 7.0 && votes(m) <= median)
                         .collect(Collectors.toList());
             case "SEQUEL":
                 notice[0] = "Sequels are found by looking at the title, so a few may be missing.";
@@ -741,8 +840,110 @@ public class AuctionService {
                         .collect(Collectors.toList());
             }
             default:
-                return pool;
+                return new ArrayList<>();
         }
+    }
+
+    // ── Fetching more movies from TMDB in the background ─────────────────────
+
+    /** Starts (once in a while per setup) a background fetch of more movies that match the category. */
+    private void warmUp(String roomCode, String language, String categoryId, Integer yf, Integer yt, boolean force) {
+        try {
+            AuctionCategories.Cat cat = AuctionCategories.get(categoryId);
+            Map<String, String> params = discoverParams(language, cat, yf, yt);
+            if (params == null) return;   // people categories do not need more movies
+            String key = language + "|" + cat.id + "|" + yf + "|" + yt;
+            long now = System.currentTimeMillis();
+            Long last = warmedAt.get(key);
+            if (!force && last != null && now - last < WARM_COOLDOWN_MS) return;
+            warmedAt.put(key, now);
+
+            int start = nextPage.getOrDefault(key, 1);   // every run goes a few pages deeper
+            if (start > 40) start = 1;
+            nextPage.put(key, start + WARM_PAGES);
+            final int startPage = start;
+            final int enrich = needsDetails(cat) ? 25 : 0;
+
+            warming.values().removeIf(Future::isDone);
+            warming.put(roomCode, feeder.submit(() -> {
+                try {
+                    int changed = movieService.growFromDiscover(params, startPage, WARM_PAGES, enrich);
+                    if (changed > 0) poolCache.clear();
+                } catch (Exception ignored) { }
+            }));
+        } catch (Exception ignored) { }
+    }
+
+    private void waitFor(Future<?> f, long ms) {
+        if (f == null) return;
+        try { f.get(ms, TimeUnit.MILLISECONDS); } catch (Exception ignored) { }
+    }
+
+    private boolean needsDetails(AuctionCategories.Cat cat) {
+        return "MOVIE_METRIC".equals(cat.kind) && Set.of("BLOCKBUSTER", "HIGHEST_COLLECTION", "HUNDRED_CR",
+                "FLOP_GOOD", "MULTISTAR", "DEBUT").contains(cat.arg);
+    }
+
+    /** TMDB discover filters that match the category, language and year range. */
+    private Map<String, String> discoverParams(String language, AuctionCategories.Cat cat, Integer yf, Integer yt) {
+        Map<String, String> p = new LinkedHashMap<>();
+        p.put("with_original_language", language);
+        p.put("include_adult", "false");
+        p.put("vote_count.gte", "10");
+        p.put("sort_by", "vote_count.desc");
+        String genres = null;
+        Integer upper = yt;
+
+        switch (cat.kind) {
+            case "MIXED":
+            case "MOVIE_ALL":
+                p.put("vote_average.gte", "6");
+                break;
+            case "MOVIE_GENRE":
+                genres = tmdbGenres(cat.arg);
+                break;
+            case "MOVIE_METRIC":
+                switch (cat.arg) {
+                    case "BLOCKBUSTER": case "HIGHEST_COLLECTION": case "HUNDRED_CR":
+                        p.put("sort_by", "revenue.desc");
+                        break;
+                    case "CULT": {
+                        p.put("vote_average.gte", "7");
+                        int cap = LocalDateTime.now().getYear() - 10;
+                        upper = upper == null ? cap : Math.min(upper, cap);
+                        break;
+                    }
+                    case "FEELGOOD":
+                        genres = "35|10749|10402|16|10751";
+                        p.put("vote_average.gte", "6.5");
+                        break;
+                    case "UNDERRATED":
+                        p.put("vote_average.gte", "7");
+                        p.put("vote_count.lte", "300");
+                        p.put("sort_by", "vote_average.desc");
+                        break;
+                    case "FLOP_GOOD":
+                        p.put("vote_average.gte", "7");
+                        break;
+                    default: break;
+                }
+                break;
+            default:
+                return null;
+        }
+        if (genres != null) p.put("with_genres", genres);
+        if (yf != null) p.put("primary_release_date.gte", yf + "-01-01");
+        if (upper != null) p.put("primary_release_date.lte", upper + "-12-31");
+        return p;
+    }
+
+    private String tmdbGenres(String keywords) {
+        List<String> ids = new ArrayList<>();
+        for (String k : keywords.toLowerCase().split(",")) {
+            String id = TMDB_GENRE_IDS.get(k.trim());
+            if (id != null && !ids.contains(id)) ids.add(id);
+        }
+        return ids.isEmpty() ? null : String.join("|", ids);
     }
 
     private int medianVotes(List<MovieResponse> pool) {
@@ -922,14 +1123,16 @@ public class AuctionService {
     }
 
     private AuctionStateDto buildStateDto(String roomCode, AuctionRoom room, AuctionState state) {
+        // rating and power stay secret until the auction is finished
+        boolean reveal = "COMPLETED".equals(state.phase);
         AuctionStateDto dto = new AuctionStateDto();
         dto.roomCode = roomCode;
         dto.phase = state.phase;
         dto.paused = state.paused;
         dto.notice = state.notice;
-        dto.players = getPlayerResponses(room.getId());
-        dto.soldItems = "COMPLETED".equals(state.phase) ? new ArrayList<>(state.soldItems) : new ArrayList<>();
-        dto.lastResult = state.lastResult;
+        dto.players = getPlayerResponses(room.getId(), reveal);
+        dto.soldItems = reveal ? new ArrayList<>(state.soldItems) : new ArrayList<>();
+        dto.lastResult = hidePower(state.lastResult, reveal);
         dto.totalSlots = state.lots.size();
         dto.currentSlot = Math.min(state.currentSlot + 1, state.lots.size());
         dto.currentHighestBid = state.currentHighestBid;
@@ -941,12 +1144,30 @@ public class AuctionService {
             dto.timeRemainingMs = state.paused ? state.pausedRemainingMs : Math.max(0, state.bidDeadlineMs - now);
         else
             dto.timeRemainingMs = 0L;
-        if (!"COMPLETED".equals(state.phase) && state.currentSlot < state.lots.size())
-            dto.currentLot = state.lots.get(state.currentSlot);
+        if (!reveal && state.currentSlot < state.lots.size())
+            dto.currentLot = publicLot(state.lots.get(state.currentSlot));
         return dto;
     }
 
-    private List<AuctionPlayerResponse> getPlayerResponses(Long roomId) {
+    /** the lot as players see it: no power */
+    private AuctionLotDto publicLot(AuctionLotDto l) {
+        AuctionLotDto c = new AuctionLotDto();
+        c.type = l.type; c.name = l.name; c.imagePath = l.imagePath; c.subtitle = l.subtitle;
+        c.basePrice = l.basePrice; c.year = l.year; c.round = l.round; c.key = l.key;
+        c.power = null;
+        return c;
+    }
+
+    private SoldItemDto hidePower(SoldItemDto s, boolean reveal) {
+        if (s == null || reveal) return s;
+        SoldItemDto c = new SoldItemDto();
+        c.slot = s.slot; c.type = s.type; c.name = s.name; c.imagePath = s.imagePath;
+        c.winner = s.winner; c.amount = s.amount;
+        c.power = null;
+        return c;
+    }
+
+    private List<AuctionPlayerResponse> getPlayerResponses(Long roomId, boolean reveal) {
         // two queries for the whole room, not one per player
         Map<Long, List<AuctionBid>> bidsByWinner = auctionBidRepository.findByRoomWithWinner(roomId).stream()
                 .collect(Collectors.groupingBy(b -> b.getWinner().getId()));
@@ -958,11 +1179,11 @@ public class AuctionService {
                 WonItemDto w = new WonItemDto();
                 w.type = b.getItemType() == null ? "MOVIE" : b.getItemType();
                 w.name = b.getItemName(); w.image = b.getItemImage();
-                w.power = b.getItemPower() == null ? 0 : b.getItemPower();
+                w.power = reveal ? (b.getItemPower() == null ? 0 : b.getItemPower()) : null;
                 w.bidAmount = b.getWinningBid();
                 return w;
             }).collect(Collectors.toList());
-            r.totalPower = r.wonItems.stream().mapToInt(w -> w.power).sum();
+            r.totalPower = reveal ? r.wonItems.stream().mapToInt(w -> w.power).sum() : null;
             return r;
         }).collect(Collectors.toList());
     }
@@ -978,7 +1199,7 @@ public class AuctionService {
         r.yearFrom = room.getYearFrom(); r.yearTo = room.getYearTo();
         r.itemsPerPlayer = room.getItemsPerPlayer() == null ? 5 : room.getItemsPerPlayer();
         r.shuffleMode = room.getShuffleMode() == null ? "RANDOM" : room.getShuffleMode();
-        r.players = getPlayerResponses(room.getId());
+        r.players = getPlayerResponses(room.getId(), room.getStatus() == AuctionRoom.AuctionStatus.COMPLETED);
         r.playerToken = playerToken; r.isHost = isHost;
         return r;
     }

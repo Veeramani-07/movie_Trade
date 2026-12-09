@@ -104,6 +104,11 @@ public class TmdbService {
         return get("/discover/movie", params);
     }
 
+    /** Free form discover call (year range, sort order, minimum votes ...). Not cached on purpose. */
+    public JsonNode discover(Map<String, String> params) {
+        return get("/discover/movie", params);
+    }
+
     public String getFullImageUrl(String posterPath) {
         if (posterPath == null || posterPath.isEmpty()) return null;
         return imageBaseUrl + posterPath;

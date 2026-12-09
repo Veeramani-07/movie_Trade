@@ -25,6 +25,7 @@ public class AuctionRoom {
     private Integer yearFrom;
     private Integer yearTo;
     private String shuffleMode = "RANDOM";
+    @Column(length = 4000) private String lotKeys;   // items used in this auction (so the next one is different)
 
     @Enumerated(EnumType.STRING) private AuctionStatus status = AuctionStatus.WAITING;
 
@@ -63,6 +64,8 @@ public class AuctionRoom {
     public void setYearFrom(Integer yearFrom) { this.yearFrom = yearFrom; }
     public Integer getYearTo() { return yearTo; }
     public void setYearTo(Integer yearTo) { this.yearTo = yearTo; }
+    public String getLotKeys() { return lotKeys; }
+    public void setLotKeys(String lotKeys) { this.lotKeys = lotKeys; }
     public String getShuffleMode() { return shuffleMode; }
     public void setShuffleMode(String shuffleMode) { this.shuffleMode = shuffleMode; }
     public AuctionStatus getStatus() { return status; }

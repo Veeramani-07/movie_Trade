@@ -209,6 +209,94 @@ public class MovieService {
         return r;
     }
 
+    /**
+     * Grows the movie database from TMDB discover results (used by the auction so it never runs out
+     * of fresh movies). New movies are saved; up to enrichLimit movies also get budget, revenue and cast.
+     * Returns how many movies were added or enriched.
+     */
+    @Transactional
+    public int growFromDiscover(Map<String, String> base, int startPage, int pages, int enrichLimit) {
+        ensureFamilyGenre();
+        int changed = 0, enriched = 0;
+        for (int page = startPage; page < startPage + pages; page++) {
+            Map<String, String> params = new LinkedHashMap<>(base);
+            params.put("page", String.valueOf(page));
+            JsonNode result = tmdbService.discover(params);
+            if (!result.has("results") || result.get("results").size() == 0) break;
+            for (JsonNode node : result.get("results")) {
+                Long tmdbId = node.path("id").asLong();
+                Movie movie = movieRepository.findByTmdbId(tmdbId).orElse(null);
+                if (movie == null) { movie = saveMovieFromTmdb(node); changed++; }
+                if (enriched < enrichLimit && movie.getBudgetSource() == null) {
+                    if (enrichMovie(movie)) { enriched++; changed++; }
+                }
+            }
+        }
+        return changed;
+    }
+
+    private boolean enrichMovie(Movie movie) {
+        try {
+            JsonNode details = tmdbService.getMovieDetails(movie.getTmdbId());
+            if (details == null || !details.has("id")) return false;
+            long budget = details.path("budget").asLong(0);
+            long revenue = details.path("revenue").asLong(0);
+            if (budget > 0) movie.setBudget(budget);
+            if (revenue > 0) movie.setRevenue(revenue);
+            movie.setBudgetSource("TMDB");
+
+            JsonNode credits = details.get("credits");
+            if (credits != null && credits.has("cast")) {
+                Set<Actor> actors = new HashSet<>();
+                int count = 0;
+                for (JsonNode cast : credits.get("cast")) {
+                    if (count++ >= 5) break;
+                    Long actorTmdbId = cast.path("id").asLong();
+                    Actor actor = actorRepository.findByTmdbId(actorTmdbId).orElseGet(() -> {
+                        Actor a = new Actor();
+                        a.setTmdbId(actorTmdbId);
+                        a.setName(cast.path("name").asText());
+                        a.setProfilePath(cast.path("profile_path").asText(null));
+                        return actorRepository.save(a);
+                    });
+                    actors.add(actor);
+                }
+                movie.setActors(actors);
+            }
+            if (credits != null && credits.has("crew")) {
+                Set<Director> directors = new HashSet<>();
+                for (JsonNode crew : credits.get("crew")) {
+                    if ("Director".equals(crew.path("job").asText())) {
+                        Long dirTmdbId = crew.path("id").asLong();
+                        Director director = directorRepository.findByTmdbId(dirTmdbId).orElseGet(() -> {
+                            Director d = new Director();
+                            d.setTmdbId(dirTmdbId);
+                            d.setName(crew.path("name").asText());
+                            d.setProfilePath(crew.path("profile_path").asText(null));
+                            return directorRepository.save(d);
+                        });
+                        directors.add(director);
+                    }
+                }
+                movie.setDirectors(directors);
+            }
+            movieRepository.save(movie);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** TMDB "Family" genre is not in the seed list, so add it once. */
+    private void ensureFamilyGenre() {
+        if (genreRepository.findByTmdbId(10751).isPresent() || genreRepository.findByName("Family").isPresent()) return;
+        Genre g = new Genre();
+        g.setName("Family");
+        g.setTmdbId(10751);
+        g.setDisplayOrder(51);
+        genreRepository.save(g);
+    }
+
     private Integer getGenreTmdbId(Long genreId) {
         return genreRepository.findById(genreId).map(Genre::getTmdbId).orElse(null);
     }

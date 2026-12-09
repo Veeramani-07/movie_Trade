@@ -63,13 +63,13 @@ const PlayerPanel = ({ players, me, showItems, quota }) => (
         </div>
         {showItems && (
           <>
-            <div className="text-gray-500 text-xs mt-1">{p.wonItems.length}{quota ? `/${quota}` : ''} items • power {p.totalPower}</div>
+            <div className="text-gray-500 text-xs mt-1">{p.wonItems.length}{quota ? `/${quota}` : ''} items</div>
             {p.wonItems.length > 0 && (
               <div className="mt-2 space-y-1">
                 {p.wonItems.map((w, i) => (
                   <div key={i} className="flex justify-between text-xs text-gray-300">
                     <span>{typeOf(w.type).icon} {w.name}</span>
-                    <span className="text-gray-500">{w.power} • {cr(w.bidAmount)}</span>
+                    <span className="text-gray-500">{cr(w.bidAmount)}</span>
                   </div>
                 ))}
               </div>
@@ -332,6 +332,7 @@ const AuctionRoom = () => {
                 <div className="text-gray-400 text-sm">Auction winner</div>
                 <div className="text-4xl font-black text-yellow-400">{standings[0].username}</div>
                 <div className="text-white mt-1">Squad power {standings[0].totalPower}</div>
+                <div className="text-gray-500 text-xs mt-1">Power comes from movie reviews: ratings weighted by how many people reviewed each one.</div>
               </div>
             )}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

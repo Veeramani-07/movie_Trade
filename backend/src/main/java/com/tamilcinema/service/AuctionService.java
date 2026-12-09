@@ -26,7 +26,8 @@ public class AuctionService {
 
     private static final long SOLD_DISPLAY_MS = 4000L;      // how long "SOLD" is shown
     private static final long EXTEND_ON_BID_MS = 5000L;     // every bid adds 5 seconds
-    private static final long MAX_TIMER_MS = 60_000L;       // the clock never shows more than 60s
+    private static final long MAX_TIMER_MS = 30_000L;       // the clock never goes above 30s in total
+    private static final int MAX_UNSOLD_PASSES = 3;         // stop if nobody bids for 3 full rounds
     private static final long KEEP_COMPLETED_MS = 60L * 60 * 1000;
     private static final long CACHE_TTL_MS = 5L * 60 * 1000;
     private static final long HUNDRED_CR_USD = 12_000_000L; // about 100 crore rupees
@@ -71,6 +72,7 @@ public class AuctionService {
         public String language; public Integer maxPlayers;
         public String categoryId; public String categoryLabel; public String categoryNote;
         public Integer yearFrom; public Integer yearTo; public String shuffleMode;
+        public Integer itemsPerPlayer;
         public List<AuctionPlayerResponse> players;
         public String playerToken; public Boolean isHost;
     }
@@ -89,6 +91,7 @@ public class AuctionService {
     public static class AuctionLotDto {
         public String type; public String name; public String imagePath;
         public String subtitle; public Integer power; public Long basePrice; public Integer year;
+        public Integer round = 1;   // 2 or more = this item came back because it was unsold
     }
 
     public static class SoldItemDto {
@@ -101,6 +104,7 @@ public class AuctionService {
         public AuctionLotDto currentLot; public Integer currentSlot; public Integer totalSlots;
         public Long currentHighestBid; public String currentHighestBidder;
         public Long timeRemainingMs; public Boolean paused; public String notice;
+        public Integer quota; public Long maxBase; public Integer soldCount; public Integer totalToSell;
         public SoldItemDto lastResult;
         public List<AuctionPlayerResponse> players;
         public List<SoldItemDto> soldItems;
@@ -111,6 +115,7 @@ public class AuctionService {
         public String genreIds; public Integer totalMovies; public Long budgetPerPlayer;
         public Integer bidDurationSeconds; public Integer maxPlayers;
         public String categoryId; public Integer yearFrom; public Integer yearTo; public String shuffleMode;
+        public Integer itemsPerPlayer;
     }
 
     public static class JoinAuctionRequest {
@@ -130,6 +135,12 @@ public class AuctionService {
         public long nextLotAtMs = 0;
         public long completedAtMs = 0;
         public int bidDurationSeconds = 20;
+        public int quota = 1000;          // items every player must buy
+        public long maxBase = 8;          // highest base price in this auction
+        public int totalToSell = 0;       // quota x players
+        public int soldCount = 0;
+        public int unsoldRun = 0;         // unsold items in a row
+        public Map<String, Integer> wonCount = new HashMap<>();   // player token -> items bought
         public boolean paused = false;
         public long pausedRemainingMs = 0;
         public String notice = null;
@@ -171,9 +182,13 @@ public class AuctionService {
         room.setRoomName(req.roomName == null || req.roomName.trim().isEmpty() ? "Movie Auction" : req.roomName.trim());
         room.setLanguage(req.language != null ? req.language : "ta");
         room.setGenreIds(req.genreIds);
-        room.setTotalMovies(clamp(req.totalMovies, 5, 100, 10));
+        int perPlayer = clamp(req.itemsPerPlayer, 1, 15, 5);
+        room.setItemsPerPlayer(perPlayer);
+        room.setTotalMovies(Math.min(100, perPlayer * clamp(req.maxPlayers, 2, 20, 8)));
         room.setBudgetPerPlayer(req.budgetPerPlayer != null && req.budgetPerPlayer >= 20 ? req.budgetPerPlayer : 100L);
-        room.setBidDurationSeconds(clamp(req.bidDurationSeconds, 10, 60, 20));
+        if (room.getBudgetPerPlayer() < perPlayer * 8L)
+            throw new IllegalStateException("Purse is too small for " + perPlayer + " items each. Pick a bigger purse or fewer items.");
+        room.setBidDurationSeconds(clamp(req.bidDurationSeconds, 10, 30, 20));
         room.setMaxPlayers(clamp(req.maxPlayers, 2, 20, 8));
         room.setCategoryId(AuctionCategories.exists(req.categoryId) ? req.categoryId : "MIXED");
         Integer yf = validYear(req.yearFrom), yt = validYear(req.yearTo);
@@ -240,15 +255,33 @@ public class AuctionService {
         if (room.getStatus() != AuctionRoom.AuctionStatus.WAITING)
             throw new IllegalStateException("Auction has already started");
 
+        int players = (int) auctionPlayerRepository.countByAuctionRoomId(room.getId());
+        int perPlayer = room.getItemsPerPlayer() == null ? 5 : room.getItemsPerPlayer();
+        room.setTotalMovies(perPlayer * players);   // buildLots uses this as the number of items to pick
+
         LotsResult res = buildLots(room);
         if (res.lots.isEmpty())
             throw new IllegalStateException("No items found for these filters. Try another language, category or year range.");
+
+        // every player buys the same number of items
+        int quota = Math.min(perPlayer, res.lots.size() / players);
+        if (quota < 1)
+            throw new IllegalStateException("Not enough items for " + players + " players. Try another category, language or year range.");
+        if (quota < perPlayer)
+            res.notices.add("Only enough items for " + quota + " per player, so every player buys " + quota + ".");
+        res.lots = new ArrayList<>(res.lots.subList(0, quota * players));
+        long maxBase = res.lots.stream().mapToLong(l -> l.basePrice).max().orElse(8L);
+        if (room.getBudgetPerPlayer() < quota * maxBase)
+            throw new IllegalStateException("Purse is too small for " + quota + " items each. Create the auction with a bigger purse.");
 
         room.setStatus(AuctionRoom.AuctionStatus.ACTIVE);
         auctionRoomRepository.save(room);
 
         AuctionState state = new AuctionState();
         state.lots = res.lots;
+        state.quota = quota;
+        state.maxBase = maxBase;
+        state.totalToSell = quota * players;
         state.notice = res.notices.isEmpty() ? null : String.join(" ", res.notices);
         state.bidDurationSeconds = room.getBidDurationSeconds();
         state.phase = "BIDDING";
@@ -276,11 +309,19 @@ public class AuctionService {
                 throw new IllegalStateException("Bidding is closed for this item");
             if (playerToken.equals(state.currentHighestBidderToken))
                 throw new IllegalStateException("You already have the highest bid");
+            int won = state.wonCount.getOrDefault(playerToken, 0);
+            if (won >= state.quota)
+                throw new IllegalStateException("You already bought all " + state.quota + " of your items");
 
             AuctionLotDto lot = state.lots.get(state.currentSlot);
             long min = state.currentHighestBidder == null ? lot.basePrice : state.currentHighestBid + 1;
             if (amount < min) throw new IllegalStateException("Minimum bid is " + min);
             if (amount > player.getRemainingBudget()) throw new IllegalStateException("Not enough purse left");
+            // keep enough money to still buy the rest of your items
+            long reserve = (long) Math.max(0, state.quota - won - 1) * state.maxBase;
+            long maxBid = player.getRemainingBudget() - reserve;
+            if (amount > maxBid)
+                throw new IllegalStateException("Your max bid is " + Math.max(0, maxBid) + " (keep money for your other items)");
 
             state.currentHighestBid = amount;
             state.currentHighestBidder = player.getUsername();
@@ -412,9 +453,19 @@ public class AuctionService {
 
             res.winner = winner.getUsername();
             res.amount = state.currentHighestBid;
+            state.wonCount.merge(state.currentHighestBidderToken, 1, Integer::sum);
+            state.soldCount++;
+            state.unsoldRun = 0;
         } else {
             res.winner = "UNSOLD";
             res.amount = 0L;
+            // unsold items come back at the end, so every player can still reach the same count
+            state.unsoldRun++;
+            AuctionLotDto again = new AuctionLotDto();
+            again.type = lot.type; again.name = lot.name; again.imagePath = lot.imagePath;
+            again.subtitle = lot.subtitle; again.power = lot.power; again.basePrice = lot.basePrice;
+            again.year = lot.year; again.round = (lot.round == null ? 1 : lot.round) + 1;
+            state.lots.add(again);
         }
         state.soldItems.add(res);
         state.lastResult = res;
@@ -427,7 +478,10 @@ public class AuctionService {
         state.currentHighestBid = 0;
         state.currentHighestBidder = null;
         state.currentHighestBidderToken = null;
-        if (state.currentSlot >= state.lots.size()) {
+        boolean allBought = state.soldCount >= state.totalToSell;
+        boolean stalled = state.unsoldRun >= MAX_UNSOLD_PASSES * Math.max(1, state.totalToSell - state.soldCount);
+        if (allBought || stalled || state.currentSlot >= state.lots.size()) {
+            if (!allBought) state.notice = "The auction ended because nobody is bidding on the remaining items.";
             state.phase = "COMPLETED";
             state.completedAtMs = now;
             room.setStatus(AuctionRoom.AuctionStatus.COMPLETED);
@@ -880,6 +934,8 @@ public class AuctionService {
         dto.currentSlot = Math.min(state.currentSlot + 1, state.lots.size());
         dto.currentHighestBid = state.currentHighestBid;
         dto.currentHighestBidder = state.currentHighestBidder;
+        dto.quota = state.quota; dto.maxBase = state.maxBase;
+        dto.soldCount = state.soldCount; dto.totalToSell = state.totalToSell;
         long now = System.currentTimeMillis();
         if ("BIDDING".equals(state.phase))
             dto.timeRemainingMs = state.paused ? state.pausedRemainingMs : Math.max(0, state.bidDeadlineMs - now);
@@ -920,6 +976,7 @@ public class AuctionService {
         AuctionCategories.Cat cat = AuctionCategories.get(room.getCategoryId());
         r.categoryId = cat.id; r.categoryLabel = cat.label; r.categoryNote = cat.note;
         r.yearFrom = room.getYearFrom(); r.yearTo = room.getYearTo();
+        r.itemsPerPlayer = room.getItemsPerPlayer() == null ? 5 : room.getItemsPerPlayer();
         r.shuffleMode = room.getShuffleMode() == null ? "RANDOM" : room.getShuffleMode();
         r.players = getPlayerResponses(room.getId());
         r.playerToken = playerToken; r.isHost = isHost;

@@ -50,7 +50,7 @@ const Countdown = ({ snapshot, totalMs, paused }) => {
   );
 };
 
-const PlayerPanel = ({ players, me, showItems }) => (
+const PlayerPanel = ({ players, me, showItems, quota }) => (
   <div className="space-y-3">
     {players.map(p => (
       <div key={p.id} className={`card ${p.username === me ? 'border-red-600' : ''}`}>
@@ -63,7 +63,7 @@ const PlayerPanel = ({ players, me, showItems }) => (
         </div>
         {showItems && (
           <>
-            <div className="text-gray-500 text-xs mt-1">{p.wonItems.length} items • power {p.totalPower}</div>
+            <div className="text-gray-500 text-xs mt-1">{p.wonItems.length}{quota ? `/${quota}` : ''} items • power {p.totalPower}</div>
             {p.wonItems.length > 0 && (
               <div className="mt-2 space-y-1">
                 {p.wonItems.map((w, i) => (
@@ -149,6 +149,11 @@ const AuctionRoom = () => {
   const hasBid = !!state?.currentHighestBidder;
   const iAmHighest = hasBid && state.currentHighestBidder === session?.username;
   const minBid = lot ? (hasBid ? highest + 1 : lot.basePrice) : 0;
+  const quota = state?.quota || 0;
+  const won = me?.wonItems?.length || 0;
+  const full = quota > 0 && won >= quota;
+  // keep enough purse to still buy the rest of your items
+  const maxBid = (me?.remainingBudget ?? 0) - Math.max(0, quota - won - 1) * (state?.maxBase || 0);
   const totalMs = Math.max((room?.bidDurationSeconds || 20) * 1000, clock.ms);
 
   const standings = useMemo(() => [...players].sort((a, b) =>
@@ -224,9 +229,9 @@ const AuctionRoom = () => {
             <div className="space-y-4">
               <div className="card space-y-2">
                 <h3 className="text-white font-semibold text-sm uppercase tracking-wider">Auction Settings</h3>
-                {[['Category', room?.categoryLabel], ['Language', room?.language?.toUpperCase()], ['Items', room?.totalMovies],
+                {[['Category', room?.categoryLabel], ['Language', room?.language?.toUpperCase()], ['Items each player buys', room?.itemsPerPlayer],
                   ['Movie years', years], ['Order', room && (SHUFFLE_LABEL[room.shuffleMode] || room.shuffleMode)],
-                  ['Purse each', room && cr(room.budgetPerPlayer)], ['Bid timer', room && `${room.bidDurationSeconds}s (+5s per bid)`],
+                  ['Purse each', room && cr(room.budgetPerPlayer)], ['Bid timer', room && `${room.bidDurationSeconds}s (+5s per bid, max 30s)`],
                   ['Max players', room?.maxPlayers]].map(([l, v]) => (
                   <div key={l} className="flex justify-between text-sm gap-3"><span className="text-gray-500">{l}</span><span className="text-white text-right">{v || '—'}</span></div>
                 ))}
@@ -248,7 +253,7 @@ const AuctionRoom = () => {
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <div className="lg:col-span-2 space-y-4">
               <div className="flex items-center justify-between text-sm text-gray-400">
-                <span>Item {state.currentSlot} of {state.totalSlots}</span>
+                <span>Sold {state.soldCount || 0} of {state.totalToSell} • each player buys {quota}</span>
                 <span>Your purse: <b className="text-green-400">{cr(me?.remainingBudget ?? 0)}</b></span>
               </div>
 
@@ -256,7 +261,10 @@ const AuctionRoom = () => {
                 <div className="flex flex-col sm:flex-row gap-5">
                   <Art path={lot.imagePath} type={lot.type} className="w-full sm:w-52 h-72 rounded-lg shrink-0" />
                   <div className="flex-1 space-y-3">
-                    <span className={`badge ${typeOf(lot.type).badge}`}>{typeOf(lot.type).icon} {lot.type}</span>
+                    <div className="flex gap-2 flex-wrap">
+                      <span className={`badge ${typeOf(lot.type).badge}`}>{typeOf(lot.type).icon} {lot.type}</span>
+                      {lot.round > 1 && <span className="badge bg-orange-600 text-white">🔁 Again (unsold)</span>}
+                    </div>
                     <h2 className="text-3xl font-black text-white leading-tight">{lot.name}</h2>
                     <p className="text-gray-400 text-sm">{lot.subtitle}</p>
                     <div className="flex gap-6 text-sm">
@@ -291,13 +299,15 @@ const AuctionRoom = () => {
               </div>
 
               {phase === 'BIDDING' && (
-                iAmHighest
+                full
+                  ? <div className="text-center text-blue-400 font-semibold py-3">✅ You bought all {quota} items. Watch the others bid.</div>
+                  : iAmHighest
                   ? <div className="text-center text-green-400 font-semibold py-3">🔥 You are the highest bidder</div>
                   : (
                     <div className="grid grid-cols-3 gap-3">
                       {[minBid, minBid + 5, minBid + 10].map(a => (
                         <button key={a} onClick={() => bid(a)}
-                          disabled={busy || paused || a > (me?.remainingBudget ?? 0)}
+                          disabled={busy || paused || a > maxBid}
                           className="btn-gold py-4 text-lg disabled:opacity-40 disabled:cursor-not-allowed">
                           Bid {cr(a)}
                         </button>
@@ -309,7 +319,7 @@ const AuctionRoom = () => {
 
             <div className="space-y-3">
               <h3 className="text-white font-bold">Teams</h3>
-              <PlayerPanel players={players} me={session.username} showItems={true} />
+              <PlayerPanel players={players} me={session.username} showItems={true} quota={quota} />
             </div>
           </div>
         )}

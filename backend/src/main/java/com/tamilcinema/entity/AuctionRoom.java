@@ -17,6 +17,7 @@ public class AuctionRoom {
     private String language = "ta";
     private String genreIds;
     private Integer totalMovies = 10;
+    private Integer itemsPerPlayer = 5;   // every player buys this many items
     private Integer bidDurationSeconds = 30;
 
     // New: category, release year range and lot order
@@ -52,6 +53,8 @@ public class AuctionRoom {
     public void setGenreIds(String genreIds) { this.genreIds = genreIds; }
     public Integer getTotalMovies() { return totalMovies; }
     public void setTotalMovies(Integer totalMovies) { this.totalMovies = totalMovies; }
+    public Integer getItemsPerPlayer() { return itemsPerPlayer; }
+    public void setItemsPerPlayer(Integer itemsPerPlayer) { this.itemsPerPlayer = itemsPerPlayer; }
     public Integer getBidDurationSeconds() { return bidDurationSeconds; }
     public void setBidDurationSeconds(Integer bidDurationSeconds) { this.bidDurationSeconds = bidDurationSeconds; }
     public String getCategoryId() { return categoryId; }

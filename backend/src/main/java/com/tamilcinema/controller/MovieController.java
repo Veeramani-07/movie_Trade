@@ -4,13 +4,17 @@ import com.tamilcinema.dto.MovieResponse;
 import com.tamilcinema.entity.Actor;
 import com.tamilcinema.entity.Director;
 import com.tamilcinema.entity.Genre;
+
 import com.tamilcinema.repository.ActorRepository;
 import com.tamilcinema.repository.DirectorRepository;
 import com.tamilcinema.repository.GenreRepository;
+
 import com.tamilcinema.service.MovieService;
+
 import org.springframework.data.domain.Page;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+
 import java.util.List;
 import java.util.Map;
 

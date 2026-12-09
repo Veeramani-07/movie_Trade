@@ -268,7 +268,7 @@ const AuctionRoom = () => {
                     <h2 className="text-3xl font-black text-white leading-tight">{lot.name}</h2>
                     <p className="text-gray-400 text-sm">{lot.subtitle}</p>
                     <div className="flex gap-6 text-sm">
-                      <div><div className="text-gray-500 text-xs">POWER</div><div className="text-white font-black text-xl">{lot.power}</div></div>
+                     
                       <div><div className="text-gray-500 text-xs">BASE PRICE</div><div className="text-white font-black text-xl">{cr(lot.basePrice)}</div></div>
                     </div>
                     <div className="bg-black/50 rounded-xl p-4">

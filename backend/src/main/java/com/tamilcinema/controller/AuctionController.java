@@ -1,10 +1,14 @@
 package com.tamilcinema.controller;
 
+import com.tamilcinema.service.AuctionCategories;
 import com.tamilcinema.service.AuctionService;
 import com.tamilcinema.service.AuctionService.*;
 import org.springframework.http.ResponseEntity;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.web.bind.annotation.*;
+
+import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/auction")
@@ -19,6 +23,11 @@ public class AuctionController {
     }
 
     public static class BidRequest { public Long amount; }
+
+    @GetMapping("/categories")
+    public ResponseEntity<List<Map<String, Object>>> categories() {
+        return ResponseEntity.ok(AuctionCategories.grouped());
+    }
 
     @PostMapping("/create")
     public ResponseEntity<AuctionRoomResponse> create(@RequestBody CreateAuctionRequest req) {
@@ -55,6 +64,14 @@ public class AuctionController {
                                                @RequestHeader("X-Auction-Token") String token,
                                                @RequestBody BidRequest req) {
         AuctionStateDto state = auctionService.placeBid(code, token, req.amount);
+        broadcast(state.roomCode, state);
+        return ResponseEntity.ok(state);
+    }
+
+    @PostMapping("/{code}/pause")
+    public ResponseEntity<AuctionStateDto> pause(@PathVariable String code,
+                                                 @RequestHeader("X-Auction-Token") String token) {
+        AuctionStateDto state = auctionService.togglePause(code, token);
         broadcast(state.roomCode, state);
         return ResponseEntity.ok(state);
     }

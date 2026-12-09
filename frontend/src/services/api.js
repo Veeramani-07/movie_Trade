@@ -62,12 +62,14 @@ export const gameAPI = {
 const auth = (token) => ({ headers: { 'X-Auction-Token': token } });
 
 export const auctionAPI = {
+  categories: () => api.get('/auction/categories'),
   create: (data) => api.post('/auction/create', data),
   join: (data) => api.post('/auction/join', data),
   get: (code) => api.get(`/auction/${code}`),
   getState: (code) => api.get(`/auction/${code}/state`),
   start: (code, token) => api.post(`/auction/${code}/start`, {}, auth(token)),
   bid: (code, token, amount) => api.post(`/auction/${code}/bid`, { amount }, auth(token)),
+  pause: (code, token) => api.post(`/auction/${code}/pause`, {}, auth(token)),
 };
 
 export const leaderboardAPI = {

@@ -19,6 +19,12 @@ public class AuctionRoom {
     private Integer totalMovies = 10;
     private Integer bidDurationSeconds = 30;
 
+    // New: category, release year range and lot order
+    private String categoryId = "MIXED";
+    private Integer yearFrom;
+    private Integer yearTo;
+    private String shuffleMode = "RANDOM";
+
     @Enumerated(EnumType.STRING) private AuctionStatus status = AuctionStatus.WAITING;
 
     @OneToMany(mappedBy = "auctionRoom", cascade = CascadeType.ALL, fetch = FetchType.LAZY)
@@ -48,6 +54,14 @@ public class AuctionRoom {
     public void setTotalMovies(Integer totalMovies) { this.totalMovies = totalMovies; }
     public Integer getBidDurationSeconds() { return bidDurationSeconds; }
     public void setBidDurationSeconds(Integer bidDurationSeconds) { this.bidDurationSeconds = bidDurationSeconds; }
+    public String getCategoryId() { return categoryId; }
+    public void setCategoryId(String categoryId) { this.categoryId = categoryId; }
+    public Integer getYearFrom() { return yearFrom; }
+    public void setYearFrom(Integer yearFrom) { this.yearFrom = yearFrom; }
+    public Integer getYearTo() { return yearTo; }
+    public void setYearTo(Integer yearTo) { this.yearTo = yearTo; }
+    public String getShuffleMode() { return shuffleMode; }
+    public void setShuffleMode(String shuffleMode) { this.shuffleMode = shuffleMode; }
     public AuctionStatus getStatus() { return status; }
     public void setStatus(AuctionStatus status) { this.status = status; }
     public List<AuctionPlayer> getPlayers() { return players; }

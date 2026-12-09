@@ -27,6 +27,7 @@ public class AuctionScheduler {
     public void tick() {
         for (String code : auctionService.activeRoomCodes()) {
             try {
+                if (!auctionService.isDue(code)) continue;   // no database work while nothing is due
                 auctionService.tick(code).ifPresent(state ->
                         messagingTemplate.convertAndSend("/topic/auction/" + code, state));
             } catch (Exception e) {

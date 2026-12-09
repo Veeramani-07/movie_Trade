@@ -1,0 +1,31 @@
+{
+  "hero": ["Rajinikanth","Kamal Haasan","Vijay","Ajith Kumar","Suriya","Vikram","Dhanush","Vijay Sethupathi","Sivakarthikeyan","Karthi","Silambarasan","Jayam Ravi","Madhavan","Arya","Vishal"],
+  "heroine": ["Nayanthara","Trisha","Samantha","Jyothika","Simran","Anushka Shetty","Keerthy Suresh","Sai Pallavi","Tamannaah","Kajal Aggarwal","Shruti Haasan","Nithya Menen","Aishwarya Rajesh","Sridevi","Ramya Krishnan"],
+  "villain": ["Prakash Raj","Nassar","Raghuvaran","Sathyaraj","Arvind Swamy","S. J. Suryah","Vijay Sethupathi","Fahadh Faasil","Vinayakan","Bobby Simha","Napoleon","Rahman"],
+  "comedian": ["Vadivelu","Goundamani","Senthil","Vivek","Santhanam","Soori","Yogi Babu","Nagesh","Kovai Sarala","Manorama","Karunakaran","Thambi Ramaiah"],
+  "supporting_actor": ["Prakash Raj","Nassar","Sathyaraj","Samuthirakani","Thambi Ramaiah","Ponvannan","Delhi Ganesh","M. S. Bhaskar","Radha Ravi","Rahman","Jayaram","Kishore"],
+  "supporting_actress": ["Saranya Ponvannan","Urvashi","Revathi","Lakshmi","Radhika Sarathkumar","Sukanya","Manorama","Kovai Sarala","Rohini","Sri Vidya"],
+  "debut_actor": ["Dhanush","Karthi","Jayam Ravi","Sivakarthikeyan","Pradeep Ranganathan","Vikram Prabhu","Atharvaa","Siddharth","Kathir","Arulnithi"],
+  "debut_actress": ["Nazriya Nazim","Keerthy Suresh","Sai Pallavi","Trisha","Sneha","Asin","Manjima Mohan","Priya Bhavani Shankar","Lakshmi Menon","Anupama Parameswaran"],
+  "dancer": ["Prabhu Deva","Raghava Lawrence","Kamal Haasan","Vijay","Dhanush","Silambarasan","Shobana","Simran","Padmini","Ramya Krishnan","Tamannaah"],
+  "action_hero": ["Vijay","Ajith Kumar","Suriya","Vishal","Vijayakanth","Arjun Sarja","Sarathkumar","Rajinikanth","Vikram","Karthi","Arya"],
+
+  "music_director": ["Ilaiyaraaja","A. R. Rahman","Anirudh Ravichander","Yuvan Shankar Raja","Harris Jayaraj","G. V. Prakash Kumar","D. Imman","Vidyasagar","Deva","M. S. Viswanathan","Santhosh Narayanan","Sam C. S."],
+  "singer_male": ["S. P. Balasubrahmanyam","K. J. Yesudas","Hariharan","Karthik","Sid Sriram","Unni Krishnan","Shankar Mahadevan","T. M. Soundararajan","Mano","Haricharan","Vijay Yesudas","Benny Dayal"],
+  "singer_female": ["S. Janaki","P. Susheela","K. S. Chithra","Shreya Ghoshal","Sujatha Mohan","Swarnalatha","Chinmayi","Andrea Jeremiah","Bombay Jayashri","Shweta Mohan","Anuradha Sriram","Sunidhi Chauhan"],
+
+  "director": ["Mani Ratnam","Shankar","K. Balachander","Bharathiraja","Bala","Vetrimaaran","Lokesh Kanagaraj","Atlee","Nelson Dilipkumar","Karthik Subbaraj","Gautham Vasudev Menon","K. S. Ravikumar","A. R. Murugadoss","Pa. Ranjith","Mari Selvaraj","Mysskin"],
+  "cinematographer": ["P. C. Sreeram","Santosh Sivan","Ravi K. Chandran","R. Rathnavelu","Thiru","Nirav Shah","Balu Mahendra","Ravi Varman","Sathyan Sooryan","Velraj"],
+  "editor": ["Anthony","Praveen K. L.","Kishore Te.","A. Sreekar Prasad","Philomin Raj","Ruben","B. Lenin","V. T. Vijayan","Sathish Suriya"],
+  "screenwriter": ["K. Balachander","Crazy Mohan","Kamal Haasan","Mani Ratnam","Jeyamohan","Vetrimaaran","Sujatha Rangarajan","K. Bhagyaraj","Pa. Ranjith","Mari Selvaraj","Karthik Subbaraj","Lokesh Kanagaraj"],
+  "action_choreographer": ["Peter Hein","Anal Arasu","Stun Silva","Kanal Kannan","Dilip Subbarayan","Super Subbarayan","Vikram Dharma","Judo Rathnam"],
+  "art_director": ["Thota Tharani","Sabu Cyril","T. Muthuraj","Rajeevan","Lalgudi N. Ilayaraja"],
+  "vfx": ["V. Srinivas Mohan","Makuta VFX","R. C. Kamalakannan","Legacy Effects"],
+  "costume": ["Poornima Ramaswamy","Anu Vardhan","Gautami","Sameera Saneesh","Neeraja Kona","Uthra Menon","Perumal Selvam","Deepali Noor"],
+
+  "pair": ["Kamal Haasan & Sridevi","Rajinikanth & Sridevi","Suriya & Jyothika","Ajith Kumar & Shalini","Madhavan & Shalini","Vijay & Trisha","Sivaji Ganesan & Savitri","M. G. Ramachandran & J. Jayalalithaa"],
+  "father": ["Sivaji Ganesan","Nassar","Prakash Raj","Sathyaraj","Rajkiran","Delhi Ganesh","Jayaram","Ponvannan","Thalaivasal Vijay","Rahman"],
+  "mother": ["Saranya Ponvannan","Lakshmi","Urvashi","Sukanya","Revathi","Radhika Sarathkumar","Kovai Sarala","Sri Vidya","K. R. Vijaya","Rohini"],
+  "friend": ["Santhanam","Soori","Yogi Babu","Karunakaran","Vivek","Sasikumar","Jai","Premgi Amaren","Sathyan","Vadivelu"],
+  "police": ["Vijayakanth","Suriya","Sarathkumar","Arjun Sarja","Vijay","Vikram","Rajinikanth","Karthi","Sathyaraj","Ajith Kumar"]
+}

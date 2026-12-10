@@ -43,6 +43,15 @@ public class AuctionService {
             "movie_thriller", new String[]{"Comedy", "Romance", "Animation"},
             "movie_horror", new String[]{"Comedy", "Romance", "Animation"},
             "movie_family", new String[]{"Horror", "Crime", "War", "Thriller", "Action"});
+    /** Related genres, with how similar they are to the category (percent). Only used when exact movies run out. */
+    private static final Map<String, String[][]> RELATED_GENRES = Map.of(
+            "movie_love", new String[][]{{"Drama", "80"}, {"Comedy", "75"}},
+            "movie_action", new String[][]{{"Thriller", "80"}, {"Adventure", "80"}, {"Crime", "75"}},
+            "movie_comedy", new String[][]{{"Family", "80"}, {"Romance", "75"}},
+            "movie_thriller", new String[][]{{"Crime", "85"}, {"Mystery", "85"}, {"Action", "75"}},
+            "movie_horror", new String[][]{{"Thriller", "80"}, {"Mystery", "75"}},
+            "movie_family", new String[][]{{"Comedy", "75"}});
+    private static final int MIN_RELATED = 75;              // related genre movies must be at least 75% like the category
     private static final Map<String, String> TMDB_GENRE_IDS = Map.of(
             "romance", "10749", "action", "28", "comedy", "35", "thriller", "53", "horror", "27",
             "family", "10751", "drama", "18", "animation", "16");
@@ -559,7 +568,7 @@ public class AuctionService {
                 out.lots = movieLots(pool, total, false, recency, mean);
                 break;
             case "MOVIE_GENRE":
-                out.lots = movieLots(byGenre(pool, cat.arg, cat.id), total, false, recency, mean);
+                out.lots = genreLots(cat, pool, total, recency, mean, out.notices);
                 break;
             case "MOVIE_METRIC": {
                 boolean[] keepOrder = new boolean[1];
@@ -609,6 +618,66 @@ public class AuctionService {
 
         out.lots = orderLots(out.lots, room.getShuffleMode());
         return out;
+    }
+
+    /**
+     * Exact genre movies first. If there are not enough, movies from a related genre (at least 75% similar)
+     * are added, and the notice says which genre was used. Unrelated movies are never added.
+     */
+    private List<AuctionLotDto> genreLots(AuctionCategories.Cat cat, List<MovieResponse> pool, int total,
+                                          Map<String, Integer> recency, double mean, List<String> notices) {
+        List<MovieResponse> exact = byGenre(pool, cat.arg, cat.id);
+        List<MovieResponse> exactFresh = new ArrayList<>(), exactUsed = new ArrayList<>();
+        for (MovieResponse m : exact) (recency.containsKey(movieKey(m)) ? exactUsed : exactFresh).add(m);
+
+        List<AuctionLotDto> lots = new ArrayList<>(movieLots(exactFresh, total, false, recency, mean));
+        Set<String> taken = new HashSet<>();
+        for (AuctionLotDto l : lots) taken.add(l.key);
+        List<String> added = new ArrayList<>();
+
+        // 1) fresh movies of related genres, closest genre first
+        addRelated(cat, pool, total, recency, mean, lots, taken, added, false);
+        // 2) exact movies seen in earlier auctions (longest ago first)
+        if (lots.size() < total) {
+            List<AuctionLotDto> more = movieLots(exactUsed, total - lots.size(), false, recency, mean);
+            for (AuctionLotDto l : more) if (taken.add(l.key)) lots.add(l);
+        }
+        // 3) related movies seen in earlier auctions
+        addRelated(cat, pool, total, recency, mean, lots, taken, added, true);
+
+        if (!added.isEmpty())
+            notices.add("Only " + exact.size() + " exact \"" + cat.label + "\" movies were found, so "
+                    + String.join(", ", added) + " movies were added.");
+        return lots;
+    }
+
+    private void addRelated(AuctionCategories.Cat cat, List<MovieResponse> pool, int total, Map<String, Integer> recency,
+                            double mean, List<AuctionLotDto> lots, Set<String> taken, List<String> added, boolean allowUsed) {
+        String[][] related = RELATED_GENRES.get(cat.id);
+        if (related == null) return;
+        String[] conflicts = GENRE_CONFLICTS.getOrDefault(cat.id, new String[0]);
+        for (String[] rel : related) {
+            if (lots.size() >= total) return;
+            int similarity = Integer.parseInt(rel[1]);
+            String[] keys = {rel[0].toLowerCase()};
+            List<MovieResponse> candidates = new ArrayList<>();
+            for (MovieResponse m : pool) {
+                if (taken.contains(movieKey(m))) continue;
+                if (recency.containsKey(movieKey(m)) != allowUsed) continue;
+                // similarity of the genre x how close the movie is to that genre (fewer genres = closer)
+                int score = similarity * genreRelevance(m, keys, conflicts) / 100;
+                if (score >= MIN_RELATED) candidates.add(m);
+            }
+            List<AuctionLotDto> more = movieLots(candidates, total - lots.size(), false, recency, mean);
+            int count = 0;
+            for (AuctionLotDto l : more) {
+                if (!taken.add(l.key)) continue;
+                l.subtitle = l.subtitle + " • related genre";
+                lots.add(l);
+                count++;
+            }
+            if (count > 0) added.add(count + " " + rel[0] + " (about " + similarity + "% related)");
+        }
     }
 
     private List<AuctionLotDto> mixedLots(List<MovieResponse> pool, Map<String, double[]> stats, People db, int total,

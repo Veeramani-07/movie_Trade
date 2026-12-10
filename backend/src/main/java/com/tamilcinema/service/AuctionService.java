@@ -34,21 +34,51 @@ public class AuctionService {
     private static final double PRIOR_VOTES = 100.0;        // weight used to turn reviews into power
     private static final int WARM_PAGES = 3;                // TMDB pages fetched per background run
     private static final long WARM_COOLDOWN_MS = 30L * 60 * 1000;
-    private static final Map<String, String[]> GENRE_CONFLICTS = Map.of(
-            "movie_love", new String[]{"Horror", "War", "Crime"},
-            "movie_action", new String[]{"Animation"},
-            "movie_comedy", new String[]{"Horror", "War", "Crime"},
-            "movie_thriller", new String[]{"Comedy", "Romance", "Animation"},
-            "movie_horror", new String[]{"Comedy", "Romance", "Animation"},
-            "movie_family", new String[]{"Horror", "Crime", "War", "Thriller", "Action"});
+    private static final String[] NOT_LIGHT = {"Comedy", "Family", "Animation", "Music"};
+    private static final Map<String, String[]> GENRE_CONFLICTS = Map.ofEntries(
+            Map.entry("movie_love", new String[]{"Horror", "War", "Crime"}),
+            Map.entry("movie_action", new String[]{"Animation"}),
+            Map.entry("movie_comedy", new String[]{"Horror", "War", "Crime"}),
+            Map.entry("movie_thriller", new String[]{"Comedy", "Romance", "Animation"}),
+            Map.entry("movie_horror", new String[]{"Comedy", "Romance", "Animation"}),
+            Map.entry("movie_family", new String[]{"Horror", "Crime", "War", "Thriller", "Action"}),
+            Map.entry("uniq_mind", NOT_LIGHT),
+            Map.entry("uniq_goose", NOT_LIGHT),
+            Map.entry("uniq_ending", new String[]{"Animation"}),
+            Map.entry("uniq_dark", new String[]{"Comedy", "Family", "Animation", "Music", "Romance"}),
+            Map.entry("uniq_psych", NOT_LIGHT),
+            Map.entry("uniq_visual", new String[0]));
+
+    /** The Unique categories: genres that fit, genres that must also be there, and the review power needed. */
+    private static class Theme {
+        final String[] any, all; final int minPower;
+        Theme(String[] any, String[] all, int minPower) { this.any = any; this.all = all; this.minPower = minPower; }
+    }
+    private static final Map<String, Theme> THEMES = Map.of(
+            "mind_blowing", new Theme(new String[]{"mystery", "science", "thriller", "fantasy"}, new String[0], 72),
+            "goosebumps", new Theme(new String[]{"thriller", "horror", "action", "war", "mystery"}, new String[0], 70),
+            "perfect_endings", new Theme(new String[]{"drama", "thriller", "mystery", "romance", "war"}, new String[0], 76),
+            "dark_stories", new Theme(new String[]{"crime", "war", "horror", "mystery"}, new String[0], 66),
+            "psychological", new Theme(new String[]{"mystery", "drama", "horror", "science"}, new String[]{"thriller"}, 66),
+            "visual", new Theme(new String[]{"fantasy", "science", "adventure", "animation", "history", "war"}, new String[0], 68));
+    private static final Set<String> SUPPORTED_LANGUAGES = Set.of("ta", "te", "ml", "kn", "hi");
+    private static final String[] ROTATION = {"ta", "te", "ml", "kn", "hi"};
+    private final java.util.concurrent.atomic.AtomicInteger languageTurn = new java.util.concurrent.atomic.AtomicInteger();
+
     /** Related genres, with how similar they are to the category (percent). Only used when exact movies run out. */
-    private static final Map<String, String[][]> RELATED_GENRES = Map.of(
-            "movie_love", new String[][]{{"Drama", "80"}, {"Comedy", "75"}},
-            "movie_action", new String[][]{{"Thriller", "80"}, {"Adventure", "80"}, {"Crime", "75"}},
-            "movie_comedy", new String[][]{{"Family", "80"}, {"Romance", "75"}},
-            "movie_thriller", new String[][]{{"Crime", "85"}, {"Mystery", "85"}, {"Action", "75"}},
-            "movie_horror", new String[][]{{"Thriller", "80"}, {"Mystery", "75"}},
-            "movie_family", new String[][]{{"Comedy", "75"}});
+    private static final Map<String, String[][]> RELATED_GENRES = Map.ofEntries(
+            Map.entry("movie_love", new String[][]{{"Drama", "80"}, {"Comedy", "75"}}),
+            Map.entry("movie_action", new String[][]{{"Thriller", "80"}, {"Adventure", "80"}, {"Crime", "75"}}),
+            Map.entry("movie_comedy", new String[][]{{"Family", "80"}, {"Romance", "75"}}),
+            Map.entry("movie_thriller", new String[][]{{"Crime", "85"}, {"Mystery", "85"}, {"Action", "75"}}),
+            Map.entry("movie_horror", new String[][]{{"Thriller", "80"}, {"Mystery", "75"}}),
+            Map.entry("movie_family", new String[][]{{"Comedy", "75"}}),
+            Map.entry("uniq_mind", new String[][]{{"Adventure", "75"}, {"Crime", "75"}}),
+            Map.entry("uniq_goose", new String[][]{{"Crime", "75"}, {"Adventure", "75"}}),
+            Map.entry("uniq_ending", new String[][]{{"Crime", "75"}, {"Comedy", "75"}}),
+            Map.entry("uniq_dark", new String[][]{{"Thriller", "80"}, {"Drama", "75"}}),
+            Map.entry("uniq_psych", new String[][]{{"Crime", "80"}, {"Horror", "75"}}),
+            Map.entry("uniq_visual", new String[][]{{"Action", "75"}, {"Music", "75"}}));
     private static final int MIN_RELATED = 75;              // related genre movies must be at least 75% like the category
     private static final Map<String, String> TMDB_GENRE_IDS = Map.of(
             "romance", "10749", "action", "28", "comedy", "35", "thriller", "53", "horror", "27",
@@ -218,7 +248,7 @@ public class AuctionService {
         AuctionRoom room = new AuctionRoom();
         room.setRoomCode(generateCode());
         room.setRoomName(req.roomName == null || req.roomName.trim().isEmpty() ? "Movie Auction" : req.roomName.trim());
-        room.setLanguage(req.language != null ? req.language : "ta");
+        room.setLanguage(req.language != null && (req.language.equals("all") || SUPPORTED_LANGUAGES.contains(req.language)) ? req.language : "ta");
         room.setGenreIds(req.genreIds);
         int perPlayer = clamp(req.itemsPerPlayer, 1, 15, 5);
         room.setItemsPerPlayer(perPlayer);
@@ -584,8 +614,13 @@ public class AuctionService {
                 out.lots = movieLots(pool, total, false, recency, mean);
                 break;
             case "MOVIE_GENRE":
-                out.lots = genreLots(cat, pool, total, recency, mean, out.notices);
+                out.lots = lotsWithRelated(cat, byGenre(pool, cat.arg, cat.id), pool, total, recency, mean, out.notices, 0);
                 break;
+            case "MOVIE_THEME": {
+                Theme t = THEMES.get(cat.arg);
+                out.lots = lotsWithRelated(cat, applyTheme(t, pool, mean), pool, total, recency, mean, out.notices, t.minPower - 5);
+                break;
+            }
             case "MOVIE_METRIC": {
                 boolean[] keepOrder = new boolean[1];
                 String[] notice = new String[1];
@@ -640,9 +675,9 @@ public class AuctionService {
      * Exact genre movies first. If there are not enough, movies from a related genre (at least 75% similar)
      * are added, and the notice says which genre was used. Unrelated movies are never added.
      */
-    private List<AuctionLotDto> genreLots(AuctionCategories.Cat cat, List<MovieResponse> pool, int total,
-                                          Map<String, Integer> recency, double mean, List<String> notices) {
-        List<MovieResponse> exact = byGenre(pool, cat.arg, cat.id);
+    private List<AuctionLotDto> lotsWithRelated(AuctionCategories.Cat cat, List<MovieResponse> exact, List<MovieResponse> pool,
+                                                int total, Map<String, Integer> recency, double mean,
+                                                List<String> notices, int relatedMinPower) {
         List<MovieResponse> exactFresh = new ArrayList<>(), exactUsed = new ArrayList<>();
         for (MovieResponse m : exact) (recency.containsKey(movieKey(m)) ? exactUsed : exactFresh).add(m);
 
@@ -652,14 +687,14 @@ public class AuctionService {
         List<String> added = new ArrayList<>();
 
         // 1) fresh movies of related genres, closest genre first
-        addRelated(cat, pool, total, recency, mean, lots, taken, added, false);
+        addRelated(cat, pool, total, recency, mean, lots, taken, added, false, relatedMinPower);
         // 2) exact movies seen in earlier auctions (longest ago first)
         if (lots.size() < total) {
             List<AuctionLotDto> more = movieLots(exactUsed, total - lots.size(), false, recency, mean);
             for (AuctionLotDto l : more) if (taken.add(l.key)) lots.add(l);
         }
         // 3) related movies seen in earlier auctions
-        addRelated(cat, pool, total, recency, mean, lots, taken, added, true);
+        addRelated(cat, pool, total, recency, mean, lots, taken, added, true, relatedMinPower);
 
         if (!added.isEmpty())
             notices.add("Only " + exact.size() + " exact \"" + cat.label + "\" movies were found, so "
@@ -668,7 +703,7 @@ public class AuctionService {
     }
 
     private void addRelated(AuctionCategories.Cat cat, List<MovieResponse> pool, int total, Map<String, Integer> recency,
-                            double mean, List<AuctionLotDto> lots, Set<String> taken, List<String> added, boolean allowUsed) {
+                            double mean, List<AuctionLotDto> lots, Set<String> taken, List<String> added, boolean allowUsed, int minPower) {
         String[][] related = RELATED_GENRES.get(cat.id);
         if (related == null) return;
         String[] conflicts = GENRE_CONFLICTS.getOrDefault(cat.id, new String[0]);
@@ -680,6 +715,7 @@ public class AuctionService {
             for (MovieResponse m : pool) {
                 if (taken.contains(movieKey(m))) continue;
                 if (recency.containsKey(movieKey(m)) != allowUsed) continue;
+                if (moviePower(m, mean) < minPower) continue;
                 // similarity of the genre x how close the movie is to that genre (fewer genres = closer)
                 int score = similarity * genreRelevance(m, keys, conflicts) / 100;
                 if (score >= MIN_RELATED) candidates.add(m);
@@ -834,7 +870,10 @@ public class AuctionService {
         Map<String, Integer> map = new HashMap<>();
         try {
             int idx = 0;
-            for (AuctionRoom r : auctionRoomRepository.findTop10ByLanguageAndLotKeysIsNotNullOrderByCreatedAtDesc(language)) {
+            List<AuctionRoom> recentRooms = "all".equals(language)
+                    ? auctionRoomRepository.findTop10ByLotKeysIsNotNullOrderByCreatedAtDesc()
+                    : auctionRoomRepository.findTop10ByLanguageInAndLotKeysIsNotNullOrderByCreatedAtDesc(List.of(language, "all"));
+            for (AuctionRoom r : recentRooms) {
                 if (r.getLotKeys() != null)
                     for (String k : r.getLotKeys().split(",")) if (!k.isEmpty()) map.putIfAbsent(k, idx);
                 idx++;
@@ -872,6 +911,39 @@ public class AuctionService {
         }
         if (!match) return 0;
         return gs.size() <= 2 ? 100 : gs.size() == 3 ? 85 : 60;   // fewer genres = closer to the category
+    }
+
+    /** A Unique category: the movie fits the theme genres (at least 80% close), has the needed genres and enough review power. */
+    private List<MovieResponse> applyTheme(Theme t, List<MovieResponse> pool, double mean) {
+        return pool.stream().filter(m -> genreRelevance(m, t.any, conflictsFor(t)) >= MIN_RELEVANCE
+                && hasAllGenres(m, t.all) && moviePower(m, mean) >= t.minPower).collect(Collectors.toList());
+    }
+
+    private String[] conflictsFor(Theme t) {
+        for (Map.Entry<String, Theme> e : THEMES.entrySet())
+            if (e.getValue() == t) return GENRE_CONFLICTS.getOrDefault(themeCategoryId(e.getKey()), new String[0]);
+        return new String[0];
+    }
+
+    private String themeCategoryId(String themeKey) {
+        switch (themeKey) {
+            case "mind_blowing": return "uniq_mind";
+            case "goosebumps": return "uniq_goose";
+            case "perfect_endings": return "uniq_ending";
+            case "dark_stories": return "uniq_dark";
+            case "psychological": return "uniq_psych";
+            default: return "uniq_visual";
+        }
+    }
+
+    private boolean hasAllGenres(MovieResponse m, String[] needed) {
+        for (String need : needed) {
+            boolean found = false;
+            if (m.getGenres() != null)
+                for (String g : m.getGenres()) if (g != null && g.toLowerCase().contains(need)) found = true;
+            if (!found) return false;
+        }
+        return true;
     }
 
     private List<MovieResponse> applyMetric(String metric, List<MovieResponse> pool, boolean[] keepOrder, String[] notice, double mean) {
@@ -935,6 +1007,8 @@ public class AuctionService {
     private void warmUp(String roomCode, String language, String categoryId, Integer yf, Integer yt, boolean force) {
         try {
             AuctionCategories.Cat cat = AuctionCategories.get(categoryId);
+            if ("all".equals(language))   // Mixed: each fetch goes to the next language
+                language = ROTATION[Math.floorMod(languageTurn.getAndIncrement(), ROTATION.length)];
             Map<String, String> params = discoverParams(language, cat, yf, yt);
             if (params == null) return;   // people categories do not need more movies
             String key = language + "|" + cat.id + "|" + yf + "|" + yt;
@@ -986,6 +1060,16 @@ public class AuctionService {
                 break;
             case "MOVIE_GENRE":
                 genres = tmdbGenres(cat.arg);
+                break;
+            case "MOVIE_THEME":
+                switch (cat.arg) {
+                    case "mind_blowing": genres = "9648|878|53|14"; p.put("vote_average.gte", "7"); break;
+                    case "goosebumps": genres = "53|27|28|10752|9648"; p.put("vote_average.gte", "7"); break;
+                    case "perfect_endings": genres = "18|53|9648|10749|10752"; p.put("vote_average.gte", "7.5"); break;
+                    case "dark_stories": genres = "80|10752|27|9648"; p.put("vote_average.gte", "6.8"); break;
+                    case "psychological": genres = "53"; p.put("vote_average.gte", "7"); break;
+                    default: genres = "14|878|12|16|36|10752"; p.put("vote_average.gte", "7"); break;
+                }
                 break;
             case "MOVIE_METRIC":
                 switch (cat.arg) {
@@ -1120,7 +1204,15 @@ public class AuctionService {
         String key = lang + "|" + genreId;
         CachedPool c = poolCache.get(key);
         if (c != null && System.currentTimeMillis() - c.at < CACHE_TTL_MS) return c.movies;
-        List<MovieResponse> list = new ArrayList<>(movieService.getMoviesForGame(lang, genreId, null, null, true));
+        List<MovieResponse> list;
+        if ("all".equals(lang)) {
+            // Mixed: movies of every language we support
+            list = new ArrayList<>();
+            for (MovieResponse m : movieService.getMoviesForGame(null, genreId, null, null, true))
+                if (m.getLanguage() != null && SUPPORTED_LANGUAGES.contains(m.getLanguage())) list.add(m);
+        } else {
+            list = new ArrayList<>(movieService.getMoviesForGame(lang, genreId, null, null, true));
+        }
         poolCache.put(key, new CachedPool(list));
         return list;
     }

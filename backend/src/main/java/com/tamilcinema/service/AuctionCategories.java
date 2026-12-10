@@ -55,15 +55,14 @@ public final class AuctionCategories {
         add("movie_cult", G3, "Best Cult Classic Movie", "MOVIE_METRIC", "CULT", "MOVIE", "Older, highly rated, well voted movies.");
         add("movie_feelgood", G3, "Best Feel-Good Movie", "MOVIE_METRIC", "FEELGOOD", "MOVIE", "Comedy, romance, family or musical with good ratings.");
 
-        String G4 = "3. Music";
-        add("music_director", G4, "Best Music Director", "PEOPLE_SEED", "music_director", "MUSIC", SEED);
-        add("music_singer_male", G4, "Best Singer (Male)", "PEOPLE_SEED", "singer_male", "MUSIC", SEED);
-        add("music_singer_female", G4, "Best Singer (Female)", "PEOPLE_SEED", "singer_female", "MUSIC", SEED);
-        add("music_melody", G4, "Best Melody Song", "PEOPLE_SEED", "singer_all", "MUSIC", "Bid on the singers behind the melodies. " + SEED);
-        add("music_mass", G4, "Best Mass Song", "PEOPLE_SEED", "music_director", "MUSIC", "Bid on the music directors behind the mass songs. " + SEED);
-        add("music_bgm", G4, "Best BGM", "PEOPLE_SEED", "music_director", "MUSIC", "Bid on the music directors behind the background scores. " + SEED);
-        add("music_album", G4, "Best Album", "PEOPLE_SEED", "music_director", "MUSIC", "Bid on the music directors behind the albums. " + SEED);
-        add("music_dance", G4, "Best Dance Song", "PEOPLE_SEED", "music_director", "MUSIC", "Bid on the music directors behind the dance songs. " + SEED);
+        String G4 = "3. Unique";
+        final String THEME = "Picked from your movie database using genres and review scores. ";
+        add("uniq_mind", G4, "Mind-Blowing Movies", "MOVIE_THEME", "mind_blowing", "MOVIE", THEME + "Mystery, sci-fi, thriller and fantasy movies that reviewers love.");
+        add("uniq_goose", G4, "Goosebumps Movies", "MOVIE_THEME", "goosebumps", "MOVIE", THEME + "Intense thrillers, horror and action that reviewers love.");
+        add("uniq_ending", G4, "Perfect Endings", "MOVIE_THEME", "perfect_endings", "MOVIE", "Approximate: we cannot read endings, so these are the best reviewed drama, thriller, mystery, romance and war movies.");
+        add("uniq_dark", G4, "Dark Stories", "MOVIE_THEME", "dark_stories", "MOVIE", THEME + "Crime, war, horror and mystery, never comedy or family.");
+        add("uniq_psych", G4, "Psychological", "MOVIE_THEME", "psychological", "MOVIE", THEME + "Thrillers mixed with mystery, drama, horror or sci-fi.");
+        add("uniq_visual", G4, "Visual Masterpieces", "MOVIE_THEME", "visual", "MOVIE", "Approximate: we cannot see visuals, so these are well reviewed fantasy, sci-fi, adventure, animation, history and war movies.");
 
         String G5 = "4. Technical";
         add("tech_director", G5, "Best Director", "DIRECTOR", "director", "DIRECTOR", "Starter list plus directors from your database.");

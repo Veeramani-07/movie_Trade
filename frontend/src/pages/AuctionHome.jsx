@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { auctionAPI } from '../services/api';
 
-const LANGS = [['ta', 'Tamil'], ['te', 'Telugu'], ['ml', 'Malayalam'], ['kn', 'Kannada'], ['hi', 'Hindi']];
+const LANGS = [['all', 'Mixed (all languages)'], ['ta', 'Tamil'], ['te', 'Telugu'], ['ml', 'Malayalam'], ['kn', 'Kannada'], ['hi', 'Hindi']];
 const NOW_YEAR = new Date().getFullYear();
 const YEAR_LIST = Array.from({ length: NOW_YEAR - 1950 + 1 }, (_, i) => String(NOW_YEAR - i));
 const YEAR_FROM = [['', 'Any year'], ...YEAR_LIST.map(y => [y, y])];

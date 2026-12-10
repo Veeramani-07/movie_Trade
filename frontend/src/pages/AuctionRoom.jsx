@@ -230,7 +230,7 @@ const AuctionRoom = () => {
             <div className="space-y-4">
               <div className="card space-y-2">
                 <h3 className="text-white font-semibold text-sm uppercase tracking-wider">Auction Settings</h3>
-                {[['Category', room?.categoryLabel], ['Language', room?.language?.toUpperCase()], ['Items each player buys', room?.itemsPerPlayer],
+                {[['Category', room?.categoryLabel], ['Language', room && (room.language === 'all' ? 'Mixed (all languages)' : room.language?.toUpperCase())], ['Items each player buys', room?.itemsPerPlayer],
                   ['Movie years', years], ['Order', room && (SHUFFLE_LABEL[room.shuffleMode] || room.shuffleMode)],
                   ['Purse each', room && cr(room.budgetPerPlayer)], ['Starting price', room && (room.startPrice ? cr(room.startPrice) : 'By item type')],
                   ['Smallest raise', room && cr(room.bidStep || 1)],

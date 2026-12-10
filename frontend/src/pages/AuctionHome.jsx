@@ -29,8 +29,11 @@ const AuctionHome = () => {
   const [roomName, setRoomName] = useState('');
   const [language, setLanguage] = useState('ta');
   const [perPlayer, setPerPlayer] = useState(5);
-  const [budget, setBudget] = useState(100);
-  const [seconds, setSeconds] = useState(20);
+  const [budget, setBudget] = useState('100');
+  const [startPrice, setStartPrice] = useState('5');
+  const [seconds, setSeconds] = useState('15');
+  const [extend, setExtend] = useState('5');
+  const [step, setStep] = useState('1');
   const [maxPlayers, setMaxPlayers] = useState(8);
   const [groups, setGroups] = useState([]);
   const [group, setGroup] = useState('Classic');
@@ -64,7 +67,8 @@ const AuctionHome = () => {
     try {
       const r = await auctionAPI.create({
         username: cUser.trim(), roomName: roomName.trim() || 'Movie Auction', language,
-        itemsPerPlayer: perPlayer, budgetPerPlayer: budget, bidDurationSeconds: seconds, maxPlayers,
+        itemsPerPlayer: perPlayer, budgetPerPlayer: Number(budget), startPrice: Number(startPrice), bidDurationSeconds: Number(seconds),
+        extendSeconds: Number(extend), bidStep: Number(step), maxPlayers,
         categoryId, shuffleMode,
         yearFrom: yearFrom ? Number(yearFrom) : null,
         yearTo: yearTo ? Number(yearTo) : null,
@@ -151,16 +155,24 @@ const AuctionHome = () => {
                 <select className="input-field" value={shuffleMode} onChange={e => setShuffleMode(e.target.value)}><Opts options={SHUFFLES} /></select>
               </div>
               <div>
-                <label className="text-gray-400 text-sm mb-1 block">Purse each</label>
-                <select className="input-field" value={budget} onChange={e => setBudget(Number(e.target.value))}>
-                  <Opts options={[[60, '₹60 Cr'], [100, '₹100 Cr'], [150, '₹150 Cr'], [200, '₹200 Cr']]} />
-                </select>
+                <label className="text-gray-400 text-sm mb-1 block">Purse each (₹ Cr)</label>
+                <input type="number" min="1" className="input-field" value={budget} onChange={e => setBudget(e.target.value)} />
               </div>
               <div>
-                <label className="text-gray-400 text-sm mb-1 block">Bid timer</label>
-                <select className="input-field" value={seconds} onChange={e => setSeconds(Number(e.target.value))}>
-                  <Opts options={[[15, '15 sec'], [20, '20 sec'], [30, '30 sec']]} />
-                </select>
+                <label className="text-gray-400 text-sm mb-1 block">Starting price (₹ Cr)</label>
+                <input type="number" min="1" className="input-field" value={startPrice} onChange={e => setStartPrice(e.target.value)} />
+              </div>
+              <div>
+                <label className="text-gray-400 text-sm mb-1 block">Bid timer (seconds)</label>
+                <input type="number" min="5" max="120" className="input-field" value={seconds} onChange={e => setSeconds(e.target.value)} />
+              </div>
+              <div>
+                <label className="text-gray-400 text-sm mb-1 block">Seconds added per bid</label>
+                <input type="number" min="0" max="30" className="input-field" value={extend} onChange={e => setExtend(e.target.value)} />
+              </div>
+              <div className="col-span-2">
+                <label className="text-gray-400 text-sm mb-1 block">Smallest raise per bid (₹ Cr)</label>
+                <input type="number" min="1" className="input-field" value={step} onChange={e => setStep(e.target.value)} />
               </div>
               <div className="col-span-2">
                 <label className="text-gray-400 text-sm mb-1 block">Max players</label>
@@ -169,7 +181,7 @@ const AuctionHome = () => {
                 </select>
               </div>
             </div>
-            <p className="text-gray-600 text-xs">Pick any years. Only movies with a real rating and enough reviews are used, they match your category closely, and a new auction gets different items. Every bid adds 5 seconds (timer never goes above 30s).</p>
+            <p className="text-gray-600 text-xs">Pick any years. Only movies with a real rating and enough reviews are used, they match your category closely, and a new auction gets different items. Every bid adds the seconds you set, but the clock never goes above the bid timer.</p>
             <button onClick={create} disabled={loading} className="btn-gold w-full">
               {loading ? 'Please wait...' : '🔨 Create Auction'}
             </button>
@@ -195,7 +207,7 @@ const AuctionHome = () => {
               <p className="mb-1">How it works</p>
               <p>• Every player gets the same purse.</p>
               <p>• Items for the chosen category come up one by one.</p>
-              <p>• Every bid adds 5 seconds (max 30s). Highest bid when the timer ends wins.</p>
+              <p>• Every bid adds a few seconds (never above the bid timer). Highest bid when the timer ends wins.</p>
               <p>• Every player buys the same number of items. Unsold items come back again.</p>
               <p>• The host can pause and resume the auction.</p>
               <p>• Best total power at the end wins the auction.</p>

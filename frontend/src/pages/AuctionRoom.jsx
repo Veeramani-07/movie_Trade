@@ -148,7 +148,8 @@ const AuctionRoom = () => {
   const highest = state?.currentHighestBid || 0;
   const hasBid = !!state?.currentHighestBidder;
   const iAmHighest = hasBid && state.currentHighestBidder === session?.username;
-  const minBid = lot ? (hasBid ? highest + 1 : lot.basePrice) : 0;
+  const bidStep = room?.bidStep || 1;
+  const minBid = lot ? (hasBid ? highest + bidStep : lot.basePrice) : 0;
   const quota = state?.quota || 0;
   const won = me?.wonItems?.length || 0;
   const full = quota > 0 && won >= quota;
@@ -231,7 +232,9 @@ const AuctionRoom = () => {
                 <h3 className="text-white font-semibold text-sm uppercase tracking-wider">Auction Settings</h3>
                 {[['Category', room?.categoryLabel], ['Language', room?.language?.toUpperCase()], ['Items each player buys', room?.itemsPerPlayer],
                   ['Movie years', years], ['Order', room && (SHUFFLE_LABEL[room.shuffleMode] || room.shuffleMode)],
-                  ['Purse each', room && cr(room.budgetPerPlayer)], ['Bid timer', room && `${room.bidDurationSeconds}s (+5s per bid, max 30s)`],
+                  ['Purse each', room && cr(room.budgetPerPlayer)], ['Starting price', room && (room.startPrice ? cr(room.startPrice) : 'By item type')],
+                  ['Smallest raise', room && cr(room.bidStep || 1)],
+                  ['Bid timer', room && `${room.bidDurationSeconds}s (+${room.extendSeconds ?? 5}s per bid, never above ${room.bidDurationSeconds}s)`],
                   ['Max players', room?.maxPlayers]].map(([l, v]) => (
                   <div key={l} className="flex justify-between text-sm gap-3"><span className="text-gray-500">{l}</span><span className="text-white text-right">{v || '—'}</span></div>
                 ))}
@@ -305,7 +308,7 @@ const AuctionRoom = () => {
                   ? <div className="text-center text-green-400 font-semibold py-3">🔥 You are the highest bidder</div>
                   : (
                     <div className="grid grid-cols-3 gap-3">
-                      {[minBid, minBid + 5, minBid + 10].map(a => (
+                      {[minBid, minBid + bidStep, minBid + bidStep * 2].map(a => (
                         <button key={a} onClick={() => bid(a)}
                           disabled={busy || paused || a > maxBid}
                           className="btn-gold py-4 text-lg disabled:opacity-40 disabled:cursor-not-allowed">

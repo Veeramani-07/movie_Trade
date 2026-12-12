@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { auctionAPI } from '../services/api';
 
-const LANGS = [['all', 'Mixed (all languages)'], ['ta', 'Tamil'], ['te', 'Telugu'], ['ml', 'Malayalam'], ['kn', 'Kannada'], ['hi', 'Hindi']];
+const LANGS = [['all', 'Mixed (all languages + Hollywood)'], ['ta', 'Tamil'], ['te', 'Telugu'], ['ml', 'Malayalam'], ['kn', 'Kannada'], ['hi', 'Hindi'], ['en', 'Hollywood (English)']];
 const NOW_YEAR = new Date().getFullYear();
 const YEAR_LIST = Array.from({ length: NOW_YEAR - 1950 + 1 }, (_, i) => String(NOW_YEAR - i));
 const YEAR_FROM = [['', 'Any year'], ...YEAR_LIST.map(y => [y, y])];
@@ -22,8 +22,12 @@ const newLevel = (language = 'ta') => ({
 });
 const MAX_LEVELS = 8;
 
-const saveSession = (code, token, username) =>
-  sessionStorage.setItem(`auction_${code}`, JSON.stringify({ token, username }));
+// saved in this tab and on this device, so a player who leaves can walk back in
+const saveSession = (code, token, username, key) => {
+  const value = JSON.stringify({ token, username, key });
+  try { sessionStorage.setItem(`auction_${code}`, value); } catch (e) { /* storage may be blocked */ }
+  try { localStorage.setItem(`auction_${code}`, value); } catch (e) { /* storage may be blocked */ }
+};
 
 const Opts = ({ options }) => options.map(o => <option key={o[0]} value={o[0]}>{o[1]}</option>);
 
@@ -43,6 +47,8 @@ const AuctionHome = () => {
   const [levels, setLevels] = useState([newLevel()]);
 
   const [jUser, setJUser] = useState('');
+  const [rejoinMode, setRejoinMode] = useState(false);
+  const [jKey, setJKey] = useState('');
   const [code, setCode] = useState((params.get('code') || '').toUpperCase());
 
   const [loading, setLoading] = useState(false);
@@ -78,7 +84,7 @@ const AuctionHome = () => {
           yearFrom: l.yearFrom ? Number(l.yearFrom) : null, yearTo: l.yearTo ? Number(l.yearTo) : null,
         })),
       });
-      saveSession(r.data.roomCode, r.data.playerToken, cUser.trim());
+      saveSession(r.data.roomCode, r.data.playerToken, cUser.trim(), r.data.rejoinKey);
       navigate(`/auction/${r.data.roomCode}`);
     } catch (e) {
       setError(e.response?.data?.error || 'Could not create auction');
@@ -88,13 +94,17 @@ const AuctionHome = () => {
   const join = async () => {
     if (!jUser.trim()) { setError('Enter your name to join'); return; }
     if (code.trim().length < 6) { setError('Enter the 6 letter room code'); return; }
+    if (rejoinMode && !jKey.trim()) { setError('Enter your secret key'); return; }
     setLoading(true); setError('');
     try {
-      const r = await auctionAPI.join({ username: jUser.trim(), roomCode: code.trim().toUpperCase() });
-      saveSession(r.data.roomCode, r.data.playerToken, jUser.trim());
+      const payload = { username: jUser.trim(), roomCode: code.trim().toUpperCase() };
+      const r = rejoinMode
+        ? await auctionAPI.rejoin({ ...payload, rejoinKey: jKey.trim() })
+        : await auctionAPI.join(payload);
+      saveSession(r.data.roomCode, r.data.playerToken, jUser.trim(), r.data.rejoinKey);
       navigate(`/auction/${r.data.roomCode}`);
     } catch (e) {
-      setError(e.response?.data?.error || 'Could not join. Check the code.');
+      setError(e.response?.data?.error || (rejoinMode ? 'Could not rejoin. Check the code, name and key.' : 'Could not join. Check the code.'));
     } finally { setLoading(false); }
   };
 
@@ -225,8 +235,22 @@ const AuctionHome = () => {
                 onChange={e => setCode(e.target.value.toUpperCase())}
                 onKeyDown={e => e.key === 'Enter' && join()} />
             </div>
+            {rejoinMode && (
+              <div>
+                <label className="text-gray-400 text-sm mb-1 block">Your secret key</label>
+                <input className="input-field text-xl font-black tracking-widest text-center uppercase"
+                  value={jKey} maxLength={12} placeholder="ABCD2345"
+                  onChange={e => setJKey(e.target.value.toUpperCase())}
+                  onKeyDown={e => e.key === 'Enter' && join()} />
+                <p className="text-gray-600 text-xs mt-1">Use the same name you joined with. The key was shown to you inside the auction room.</p>
+              </div>
+            )}
             <button onClick={join} disabled={loading} className="btn-primary w-full">
-              {loading ? 'Please wait...' : '🔗 Join Auction'}
+              {loading ? 'Please wait...' : (rejoinMode ? '🔑 Rejoin with my key' : '🔗 Join Auction')}
+            </button>
+            <button type="button" onClick={() => { setRejoinMode(m => !m); setError(''); }}
+              className="text-gray-400 hover:text-white text-xs w-full text-center">
+              {rejoinMode ? 'I am a new player' : 'I was already in this auction: rejoin with my secret key'}
             </button>
             <div className="text-gray-500 text-xs leading-relaxed pt-2 border-t border-gray-800">
               <p className="mb-1">How it works</p>
@@ -236,6 +260,7 @@ const AuctionHome = () => {
               <p>• Every bid adds a few seconds (never above the bid timer). Highest bid when the timer ends wins.</p>
               <p>• Every player buys the same number of items. Unsold items come back again.</p>
               <p>• The host can pause and resume the auction.</p>
+              <p>• Every player gets a secret key. If you leave or lose the page, rejoin with the room code, your name and the key.</p>
               <p>• Best total power at the end wins the auction.</p>
             </div>
           </div>

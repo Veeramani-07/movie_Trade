@@ -63,9 +63,14 @@ public class AuctionService {
             "dark_stories", new Theme(new String[]{"crime", "war", "horror", "mystery"}, new String[0], 66),
             "psychological", new Theme(new String[]{"mystery", "drama", "horror", "science"}, new String[]{"thriller"}, 66),
             "visual", new Theme(new String[]{"fantasy", "science", "adventure", "animation", "history", "war"}, new String[0], 68));
-    private static final Set<String> SUPPORTED_LANGUAGES = Set.of("ta", "te", "ml", "kn", "hi");
-    private static final String[] ROTATION = {"ta", "te", "ml", "kn", "hi"};
-    private final java.util.concurrent.atomic.AtomicInteger languageTurn = new java.util.concurrent.atomic.AtomicInteger();
+    // Indian languages and en = Hollywood (English). "all" (Mixed) means every one of them.
+    private static final String[] ALL_LANGUAGES = {"ta", "te", "ml", "kn", "hi", "en"};
+    private static final Set<String> SUPPORTED_LANGUAGES = Set.of(ALL_LANGUAGES);
+    private static final String KEY_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";   // no 0/O/1/I to avoid mistakes
+    private static final int MAX_WRONG_KEYS = 8;                                // then the player is locked for a while
+    private static final long LOCK_MS = 10L * 60 * 1000;
+    private final Map<String, long[]> wrongKeys = new ConcurrentHashMap<>();    // room|name -> {count, first failure time}
+    private final java.security.SecureRandom secureRandom = new java.security.SecureRandom();
 
     /** Related genres, with how similar they are to the category (percent). Only used when exact movies run out. */
     private static final Map<String, String[][]> RELATED_GENRES = Map.ofEntries(
@@ -140,6 +145,7 @@ public class AuctionService {
         public Long startPrice; public Integer bidStep; public Integer extendSeconds;
         public List<AuctionPlayerResponse> players;
         public String playerToken; public Boolean isHost;
+        public String rejoinKey;   // only sent to the player it belongs to
         public List<LevelInfo> levels;
     }
 
@@ -207,6 +213,10 @@ public class AuctionService {
 
     private static class PlansResult {
         List<LevelPlan> plans = new ArrayList<>(); String problem;
+    }
+
+    public static class RejoinRequest {
+        public String username; public String roomCode; public String rejoinKey;
     }
 
     public static class JoinAuctionRequest {
@@ -313,6 +323,8 @@ public class AuctionService {
         host.setPlayerToken(hostToken);
         host.setAuctionRoom(room);
         host.setIsHost(true);
+        String hostKey = newRejoinKey();
+        host.setRejoinKey(hostKey);
         host.setRemainingBudget(room.getBudgetPerPlayer());
         auctionPlayerRepository.save(host);
 
@@ -320,7 +332,9 @@ public class AuctionService {
         for (LevelConfig lc : levels)
             warmUp(room.getRoomCode(), lc.language, lc.categoryId, lc.yearFrom, lc.yearTo, false);
 
-        return buildRoomResponse(room, hostToken, true);
+        AuctionRoomResponse created = buildRoomResponse(room, hostToken, true);
+        created.rejoinKey = hostKey;
+        return created;
     }
 
     @Transactional
@@ -329,7 +343,7 @@ public class AuctionService {
             throw new IllegalStateException("Username is required");
         AuctionRoom room = findRoom(req.roomCode);
         if (room.getStatus() != AuctionRoom.AuctionStatus.WAITING)
-            throw new IllegalStateException("Auction has already started");
+            throw new IllegalStateException("Auction has already started. If you were already in it, use \"Rejoin with your secret key\".");
         if (auctionPlayerRepository.countByAuctionRoomId(room.getId()) >= room.getMaxPlayers())
             throw new IllegalStateException("Room is full");
 
@@ -344,10 +358,54 @@ public class AuctionService {
         player.setPlayerToken(token);
         player.setAuctionRoom(room);
         player.setIsHost(false);
+        String key = newRejoinKey();
+        player.setRejoinKey(key);
         player.setRemainingBudget(room.getBudgetPerPlayer());
         auctionPlayerRepository.save(player);
 
-        return buildRoomResponse(room, token, false);
+        AuctionRoomResponse joined = buildRoomResponse(room, token, false);
+        joined.rejoinKey = key;
+        return joined;
+    }
+
+    /**
+     * A player who left (closed the tab, lost the connection, changed phone) comes back with the room code,
+     * the name and the secret key shown to them when they joined. Works at any time, also during the auction.
+     */
+    public AuctionRoomResponse rejoin(RejoinRequest req) {
+        if (req.username == null || req.username.trim().isEmpty() || req.rejoinKey == null || req.rejoinKey.trim().isEmpty())
+            throw new IllegalStateException("Enter your name and your secret key");
+        AuctionRoom room = findRoom(req.roomCode);
+        String name = req.username.trim();
+        String lockKey = room.getRoomCode() + "|" + name.toLowerCase();
+
+        long now = System.currentTimeMillis();
+        long[] fails = wrongKeys.get(lockKey);
+        if (fails != null && fails[0] >= MAX_WRONG_KEYS && now - fails[1] < LOCK_MS)
+            throw new IllegalStateException("Too many wrong keys. Try again in a few minutes.");
+
+        AuctionPlayer player = auctionPlayerRepository.findByAuctionRoomId(room.getId()).stream()
+                .filter(p -> p.getUsername().equalsIgnoreCase(name)).findFirst().orElse(null);
+        String given = req.rejoinKey.trim().toUpperCase().replaceAll("[^A-Z0-9]", "");
+        boolean ok = player != null && player.getRejoinKey() != null
+                && java.security.MessageDigest.isEqual(given.getBytes(), player.getRejoinKey().getBytes());
+        if (!ok) {
+            long[] f = (fails == null || now - fails[1] >= LOCK_MS) ? new long[]{0, now} : fails;
+            f[0]++;
+            wrongKeys.put(lockKey, f);
+            throw new IllegalStateException("Wrong name or secret key");
+        }
+        wrongKeys.remove(lockKey);
+
+        AuctionRoomResponse back = buildRoomResponse(room, player.getPlayerToken(), Boolean.TRUE.equals(player.getIsHost()));
+        back.rejoinKey = player.getRejoinKey();
+        return back;
+    }
+
+    private String newRejoinKey() {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 8; i++) sb.append(KEY_CHARS.charAt(secureRandom.nextInt(KEY_CHARS.length())));
+        return sb.toString();
     }
 
     public AuctionRoomResponse getRoomByCode(String code) {
@@ -1123,10 +1181,16 @@ public class AuctionService {
 
     /** Starts (once in a while per setup) a background fetch of more movies that match the category. */
     private void warmUp(String roomCode, String language, String categoryId, Integer yf, Integer yt, boolean force) {
+        if ("all".equals(language)) {   // Mixed: fetch for every language, Hollywood included
+            for (String lg : ALL_LANGUAGES) warmUp(roomCode, lg, categoryId, yf, yt, force, 10);
+        } else {
+            warmUp(roomCode, language, categoryId, yf, yt, force, 25);
+        }
+    }
+
+    private void warmUp(String roomCode, String language, String categoryId, Integer yf, Integer yt, boolean force, int enrichLimit) {
         try {
             AuctionCategories.Cat cat = AuctionCategories.get(categoryId);
-            if ("all".equals(language))   // Mixed: each fetch goes to the next language
-                language = ROTATION[Math.floorMod(languageTurn.getAndIncrement(), ROTATION.length)];
             Map<String, String> params = discoverParams(language, cat, yf, yt);
             if (params == null) return;   // people categories do not need more movies
             String key = language + "|" + cat.id + "|" + yf + "|" + yt;
@@ -1139,7 +1203,7 @@ public class AuctionService {
             if (start > 40) start = 1;
             nextPage.put(key, start + WARM_PAGES);
             final int startPage = start;
-            final int enrich = needsDetails(cat) ? 25 : 0;
+            final int enrich = needsDetails(cat) ? enrichLimit : 0;
 
             warming.values().removeIf(Future::isDone);
             warming.put(roomCode, feeder.submit(() -> {

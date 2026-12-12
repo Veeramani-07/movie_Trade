@@ -91,7 +91,15 @@ const AuctionRoom = () => {
   const navigate = useNavigate();
 
   const session = useMemo(() => {
-    try { return JSON.parse(sessionStorage.getItem(`auction_${roomCode}`)); } catch { return null; }
+    const k = `auction_${roomCode}`;
+    try {
+      let raw = sessionStorage.getItem(k);
+      if (!raw) {   // the tab was closed: the player is still remembered on this device
+        raw = localStorage.getItem(k);
+        if (raw) sessionStorage.setItem(k, raw);
+      }
+      return raw ? JSON.parse(raw) : null;
+    } catch { return null; }
   }, [roomCode]);
 
   const [room, setRoom] = useState(null);
@@ -102,6 +110,8 @@ const AuctionRoom = () => {
   const [busy, setBusy] = useState(false);
   const [wsLive, setWsLive] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [showKey, setShowKey] = useState(false);
+  const [keyCopied, setKeyCopied] = useState(false);
 
   const applyState = useCallback((s) => {
     if (!s) return;
@@ -206,6 +216,10 @@ const AuctionRoom = () => {
     catch (e) { setError(e.response?.data?.error || 'Could not start the next level'); }
   };
 
+  const copyKey = () => {
+    navigator.clipboard?.writeText(session.key || '').then(() => { setKeyCopied(true); setTimeout(() => setKeyCopied(false), 1500); });
+  };
+
   const copyLink = () => {
     const link = `${window.location.origin}/auction?code=${roomCode}`;
     navigator.clipboard?.writeText(link).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); });
@@ -220,7 +234,7 @@ const AuctionRoom = () => {
   );
 
   const yearsText = (l) => ((l.yearFrom || l.yearTo) ? `${l.yearFrom || 'Any'} to ${l.yearTo || 'now'}` : 'Any year');
-  const langText = (code) => (code === 'all' ? 'Mixed languages' : (code || '').toUpperCase());
+  const langText = (code) => (code === 'all' ? 'Mixed (all + Hollywood)' : code === 'en' ? 'Hollywood' : (code || '').toUpperCase());
 
   return (
     <div className="min-h-screen bg-black pt-20 pb-10 px-4">
@@ -244,9 +258,22 @@ const AuctionRoom = () => {
                 {paused ? '▶ Resume' : '⏸ Pause'}
               </button>
             )}
+            {session.key && phase !== 'WAITING' && (
+              <button onClick={() => setShowKey(k => !k)} className="text-gray-400 hover:text-yellow-400 text-sm">🔑 Key</button>
+            )}
             <button onClick={() => navigate('/auction')} className="text-gray-500 hover:text-red-400 text-sm">Leave</button>
           </div>
         </div>
+
+        {session.key && (showKey || phase === 'WAITING') && (
+          <div className="bg-yellow-900/20 border border-yellow-700 text-yellow-300 p-3 rounded-lg text-sm mb-4 flex items-center justify-between gap-3 flex-wrap">
+            <span>
+              🔑 Your secret key: <b className="tracking-widest text-lg">{session.key}</b>
+              <span className="block text-yellow-500/80 text-xs mt-1">Save it. If you leave or lose this page, open Join Auction, choose "rejoin" and enter the room code, your name and this key.</span>
+            </span>
+            <button onClick={copyKey} className="btn-secondary text-xs py-1 px-3">{keyCopied ? '✓ Copied' : 'Copy key'}</button>
+          </div>
+        )}
 
         {error && <div className="bg-red-900/30 border border-red-700 text-red-400 p-3 rounded-lg text-sm mb-4">{error}</div>}
         {state?.notice && phase !== 'WAITING' && (

@@ -41,6 +41,11 @@ public class AuctionController {
         return ResponseEntity.ok(res);
     }
 
+    @PostMapping("/rejoin")
+    public ResponseEntity<AuctionRoomResponse> rejoin(@RequestBody RejoinRequest req) {
+        return ResponseEntity.ok(auctionService.rejoin(req));
+    }
+
     @GetMapping("/{code}")
     public ResponseEntity<AuctionRoomResponse> getRoom(@PathVariable String code) {
         return ResponseEntity.ok(auctionService.getRoomByCode(code));

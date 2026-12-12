@@ -11,6 +11,7 @@ public class AuctionPlayer {
     @Column(nullable = false) private String username;
     @Column(unique = true, nullable = false) private String playerToken;
     @ManyToOne(fetch = FetchType.LAZY) @JoinColumn(name = "auction_room_id") private AuctionRoom auctionRoom;
+    @Column(length = 32) private String rejoinKey;   // secret key a player uses to come back to the auction
     private Boolean isHost = false;
     private Long remainingBudget = 1000L;
 
@@ -25,6 +26,8 @@ public class AuctionPlayer {
     public void setPlayerToken(String playerToken) { this.playerToken = playerToken; }
     public AuctionRoom getAuctionRoom() { return auctionRoom; }
     public void setAuctionRoom(AuctionRoom auctionRoom) { this.auctionRoom = auctionRoom; }
+    public String getRejoinKey() { return rejoinKey; }
+    public void setRejoinKey(String rejoinKey) { this.rejoinKey = rejoinKey; }
     public Boolean getIsHost() { return isHost; }
     public void setIsHost(Boolean isHost) { this.isHost = isHost; }
     public Long getRemainingBudget() { return remainingBudget; }

@@ -76,6 +76,14 @@ public class AuctionController {
         return ResponseEntity.ok(state);
     }
 
+    @PostMapping("/{code}/next-level")
+    public ResponseEntity<AuctionStateDto> nextLevel(@PathVariable String code,
+                                                     @RequestHeader("X-Auction-Token") String token) {
+        AuctionStateDto state = auctionService.startNextLevel(code, token);
+        broadcast(state.roomCode, state);
+        return ResponseEntity.ok(state);
+    }
+
     private void broadcast(String roomCode, AuctionStateDto state) {
         messagingTemplate.convertAndSend("/topic/auction/" + roomCode, state);
     }

@@ -29,6 +29,8 @@ public class AuctionService {
     private static final long KEEP_COMPLETED_MS = 60L * 60 * 1000;
     private static final long CACHE_TTL_MS = 5L * 60 * 1000;
     private static final long HUNDRED_CR_USD = 12_000_000L; // about 100 crore rupees
+    private static final long LEVEL_BREAK_MS = 60_000L;     // pause between two levels (the host can start the next one earlier)
+    private static final int MAX_LEVELS = 8;
     private static final int MIN_VOTES = 5;                 // movies with fewer reviews count as "rating n/a"
     private static final int MIN_RELEVANCE = 80;            // an item must be at least 80% like the category
     private static final double PRIOR_VOTES = 100.0;        // weight used to turn reviews into power
@@ -138,6 +140,7 @@ public class AuctionService {
         public Long startPrice; public Integer bidStep; public Integer extendSeconds;
         public List<AuctionPlayerResponse> players;
         public String playerToken; public Boolean isHost;
+        public List<LevelInfo> levels;
     }
 
     public static class AuctionPlayerResponse {
@@ -148,7 +151,7 @@ public class AuctionService {
 
     public static class WonItemDto {
         public String type; public String name; public String image;
-        public Integer power; public Long bidAmount;
+        public Integer power; public Long bidAmount; public Integer level;
     }
 
     public static class AuctionLotDto {
@@ -160,7 +163,7 @@ public class AuctionService {
 
     public static class SoldItemDto {
         public Integer slot; public String type; public String name; public String imagePath;
-        public Integer power; public String winner; public Long amount;
+        public Integer power; public String winner; public Long amount; public Integer level;
     }
 
     public static class AuctionStateDto {
@@ -169,6 +172,8 @@ public class AuctionService {
         public Long currentHighestBid; public String currentHighestBidder;
         public Long timeRemainingMs; public Boolean paused; public String notice;
         public Integer quota; public Long maxBase; public Integer soldCount; public Integer totalToSell;
+        public Integer levelNumber; public Integer levelCount; public String levelLabel; public String nextLevelLabel;
+        public Long futureReserve;   // money a player must keep for the items of the next levels
         public SoldItemDto lastResult;
         public List<AuctionPlayerResponse> players;
         public List<SoldItemDto> soldItems;
@@ -179,8 +184,29 @@ public class AuctionService {
         public String genreIds; public Integer totalMovies; public Long budgetPerPlayer;
         public Integer bidDurationSeconds; public Integer maxPlayers;
         public String categoryId; public Integer yearFrom; public Integer yearTo; public String shuffleMode;
+        public List<LevelConfig> levels;   // one entry per level (if empty, the fields above are the only level)
         public Integer itemsPerPlayer;
         public Long startPrice; public Integer bidStep; public Integer extendSeconds;
+    }
+
+    /** One level of an auction: its own category, language, items per player, years and order. */
+    public static class LevelConfig {
+        public String categoryId; public String language; public Integer itemsPerPlayer;
+        public Integer yearFrom; public Integer yearTo; public String shuffleMode;
+    }
+
+    public static class LevelInfo {
+        public Integer number; public String categoryId; public String categoryLabel; public String language;
+        public Integer itemsPerPlayer; public Integer yearFrom; public Integer yearTo; public String shuffleMode;
+    }
+
+    static class LevelPlan {
+        LevelConfig config; String label; List<AuctionLotDto> lots = new ArrayList<>();
+        int quota; long maxBase; int totalToSell; String notice;
+    }
+
+    private static class PlansResult {
+        List<LevelPlan> plans = new ArrayList<>(); String problem;
     }
 
     public static class JoinAuctionRequest {
@@ -212,6 +238,10 @@ public class AuctionService {
         public boolean paused = false;
         public long pausedRemainingMs = 0;
         public String notice = null;
+        public List<LevelPlan> plans = new ArrayList<>();   // every level, built when the auction starts
+        public int levelIndex = 0;
+        public long breakUntilMs = 0;                       // end of the break between two levels
+        public long futureReserve = 0;                      // money to keep for the items of later levels
         public SoldItemDto lastResult = null;
         public List<SoldItemDto> soldItems = new ArrayList<>();
     }
@@ -248,10 +278,17 @@ public class AuctionService {
         AuctionRoom room = new AuctionRoom();
         room.setRoomCode(generateCode());
         room.setRoomName(req.roomName == null || req.roomName.trim().isEmpty() ? "Movie Auction" : req.roomName.trim());
-        room.setLanguage(req.language != null && (req.language.equals("all") || SUPPORTED_LANGUAGES.contains(req.language)) ? req.language : "ta");
         room.setGenreIds(req.genreIds);
-        int perPlayer = clamp(req.itemsPerPlayer, 1, 15, 5);
-        room.setItemsPerPlayer(perPlayer);
+        List<LevelConfig> levels = cleanLevels(req);
+        LevelConfig first = levels.get(0);
+        room.setLanguage(first.language);
+        room.setCategoryId(first.categoryId);
+        room.setYearFrom(first.yearFrom);
+        room.setYearTo(first.yearTo);
+        room.setShuffleMode(first.shuffleMode);
+        room.setItemsPerPlayer(first.itemsPerPlayer);
+        room.setLevels(encodeLevels(levels));
+        int perPlayer = levels.stream().mapToInt(l -> l.itemsPerPlayer).sum();   // items one player buys in all levels
         room.setTotalMovies(Math.min(100, perPlayer * clamp(req.maxPlayers, 2, 20, 8)));
         // purse, starting price, timer, extra seconds and bid step are all typed by the host
         long purse = req.budgetPerPlayer != null && req.budgetPerPlayer >= 1 ? Math.min(req.budgetPerPlayer, 1_000_000L) : 100L;
@@ -261,17 +298,11 @@ public class AuctionService {
         long minPrice = startPrice != null ? startPrice : 8L;
         if (purse < perPlayer * minPrice)
             throw new IllegalStateException("Purse is too small: it must be at least " + (perPlayer * minPrice)
-                    + " (" + perPlayer + " items each x starting price " + minPrice + "). Raise the purse or lower the starting price.");
+                    + " (" + perPlayer + " items each in all levels x starting price " + minPrice + "). Raise the purse or lower the starting price.");
         room.setBidDurationSeconds(clamp(req.bidDurationSeconds, 5, 120, 15));
         room.setExtendSeconds(clamp(req.extendSeconds, 0, 30, 5));
         room.setBidStep(clamp(req.bidStep, 1, 1000, 1));
         room.setMaxPlayers(clamp(req.maxPlayers, 2, 20, 8));
-        room.setCategoryId(AuctionCategories.exists(req.categoryId) ? req.categoryId : "MIXED");
-        Integer yf = validYear(req.yearFrom), yt = validYear(req.yearTo);
-        if (yf != null && yt != null && yf > yt) { Integer t = yf; yf = yt; yt = t; }
-        room.setYearFrom(yf);
-        room.setYearTo(yt);
-        room.setShuffleMode(req.shuffleMode != null && SHUFFLES.contains(req.shuffleMode) ? req.shuffleMode : "RANDOM");
 
         String hostToken = UUID.randomUUID().toString();
         room.setHostPlayerToken(hostToken);
@@ -286,7 +317,8 @@ public class AuctionService {
         auctionPlayerRepository.save(host);
 
         // fetch more movies for this category and year range in the background, so the auction has fresh ones
-        warmUp(room.getRoomCode(), room.getLanguage(), room.getCategoryId(), room.getYearFrom(), room.getYearTo(), false);
+        for (LevelConfig lc : levels)
+            warmUp(room.getRoomCode(), lc.language, lc.categoryId, lc.yearFrom, lc.yearTo, false);
 
         return buildRoomResponse(room, hostToken, true);
     }
@@ -334,59 +366,122 @@ public class AuctionService {
             throw new IllegalStateException("Auction has already started");
 
         int players = (int) auctionPlayerRepository.countByAuctionRoomId(room.getId());
-        int perPlayer = room.getItemsPerPlayer() == null ? 5 : room.getItemsPerPlayer();
-        room.setTotalMovies(perPlayer * players);   // buildLots uses this as the number of items to pick
+        List<LevelConfig> levels = decodeLevels(room);
 
-        LotsResult res = buildLots(room);
-        if (res.lots.size() < players) {
-            // not enough matching items yet: wait a little for the background fetch from TMDB, then try again
-            Future<?> f = warming.get(room.getRoomCode());
-            if (f == null || f.isDone()) {
-                warmUp(room.getRoomCode(), room.getLanguage(), room.getCategoryId(), room.getYearFrom(), room.getYearTo(), true);
-                f = warming.get(room.getRoomCode());
-            }
-            waitFor(f, 8000);
+        PlansResult built = buildPlans(room, levels, players);
+        if (built.problem != null) {
+            // not enough matching items yet: wait a little for the background fetch from TMDB, then try again once
+            for (LevelConfig lc : levels)
+                warmUp(room.getRoomCode(), lc.language, lc.categoryId, lc.yearFrom, lc.yearTo, true);
+            waitFor(warming.get(room.getRoomCode()), 8000);
             poolCache.clear();
-            res = buildLots(room);
+            built = buildPlans(room, levels, players);
         }
-        if (res.lots.isEmpty())
-            throw new IllegalStateException("No \"" + AuctionCategories.get(room.getCategoryId()).label
-                    + "\" items found for these settings yet. We are fetching more from TMDB: wait about 30 seconds and press Start again, or widen the year range.");
+        if (built.problem != null) throw new IllegalStateException(built.problem);
+        List<LevelPlan> plans = built.plans;
 
-        // every player buys the same number of items
-        int quota = Math.min(perPlayer, res.lots.size() / players);
-        if (quota < 1)
-            throw new IllegalStateException("Not enough items for " + players + " players. Try another category, language or year range.");
-        if (quota < perPlayer)
-            res.notices.add("Only enough items for " + quota + " per player, so every player buys " + quota + ".");
-        res.lots = new ArrayList<>(res.lots.subList(0, quota * players));
-        // remember these items, so the next auction in this language gets different ones
-        String keys = res.lots.stream().map(l -> l.key).filter(Objects::nonNull).collect(Collectors.joining(","));
+        // the purse must be enough to buy every player's items in all levels
+        long need = plans.stream().mapToLong(p -> p.quota * p.maxBase).sum();
+        if (room.getBudgetPerPlayer() < need)
+            throw new IllegalStateException("Purse is too small for all levels: every player needs at least " + need
+                    + " to buy the items. Create the auction with a bigger purse.");
+
+        // remember these items, so the next auction gets different ones
+        String keys = plans.stream().flatMap(p -> p.lots.stream()).map(l -> l.key).filter(Objects::nonNull)
+                .collect(Collectors.joining(","));
         room.setLotKeys(keys.length() > 3900 ? keys.substring(0, keys.lastIndexOf(',', 3900)) : keys);
-        if (room.getStartPrice() != null)
-            for (AuctionLotDto l : res.lots) l.basePrice = room.getStartPrice();
-        long maxBase = res.lots.stream().mapToLong(l -> l.basePrice).max().orElse(8L);
-        if (room.getBudgetPerPlayer() < quota * maxBase)
-            throw new IllegalStateException("Purse is too small for " + quota + " items each. Create the auction with a bigger purse.");
+        room.setTotalMovies(plans.stream().mapToInt(p -> p.totalToSell).sum());
 
         room.setStatus(AuctionRoom.AuctionStatus.ACTIVE);
         auctionRoomRepository.save(room);
 
         AuctionState state = new AuctionState();
-        state.lots = res.lots;
-        state.quota = quota;
-        state.maxBase = maxBase;
-        state.totalToSell = quota * players;
-        state.notice = res.notices.isEmpty() ? null : String.join(" ", res.notices);
+        state.plans = plans;
         state.bidDurationSeconds = room.getBidDurationSeconds();
         state.extendMs = (room.getExtendSeconds() == null ? 5 : room.getExtendSeconds()) * 1000L;
         state.maxTimerMs = state.bidDurationSeconds * 1000L;
         state.bidStep = room.getBidStep() == null ? 1 : room.getBidStep();
-        state.phase = "BIDDING";
-        state.bidDeadlineMs = System.currentTimeMillis() + state.bidDurationSeconds * 1000L;
+        beginLevel(state, 0, System.currentTimeMillis());
         auctionStates.put(room.getRoomCode(), state);
 
         return buildStateDto(room.getRoomCode(), room, state);
+    }
+
+    /** Builds the items of every level. Items used by an earlier level are not used again. */
+    private PlansResult buildPlans(AuctionRoom room, List<LevelConfig> levels, int players) {
+        PlansResult out = new PlansResult();
+        Set<String> blocked = new HashSet<>();
+        for (int i = 0; i < levels.size(); i++) {
+            LevelConfig lc = levels.get(i);
+            AuctionCategories.Cat cat = AuctionCategories.get(lc.categoryId);
+            String where = levels.size() > 1 ? "Level " + (i + 1) + " (" + cat.label + "): " : "";
+            LotsResult res = buildLots(lc, room.getGenreIds(), lc.itemsPerPlayer * players, blocked);
+            if (res.lots.isEmpty()) {
+                out.problem = where + "No \"" + cat.label + "\" items found for these settings yet. We are fetching more from TMDB: "
+                        + "wait about 30 seconds and press Start again, or widen the year range.";
+                return out;
+            }
+            int quota = Math.min(lc.itemsPerPlayer, res.lots.size() / players);   // every player buys the same number
+            if (quota < 1) {
+                out.problem = where + "Not enough items for " + players + " players. Try another category, language or year range.";
+                return out;
+            }
+            if (quota < lc.itemsPerPlayer)
+                res.notices.add("Only enough items for " + quota + " per player, so every player buys " + quota + ".");
+            LevelPlan plan = new LevelPlan();
+            plan.config = lc;
+            plan.label = cat.label;
+            plan.lots = new ArrayList<>(res.lots.subList(0, quota * players));
+            if (room.getStartPrice() != null)
+                for (AuctionLotDto l : plan.lots) l.basePrice = room.getStartPrice();
+            plan.quota = quota;
+            plan.totalToSell = quota * players;
+            plan.maxBase = plan.lots.stream().mapToLong(l -> l.basePrice).max().orElse(8L);
+            plan.notice = res.notices.isEmpty() ? null : (where + String.join(" ", res.notices));
+            for (AuctionLotDto l : plan.lots) if (l.key != null) blocked.add(l.key);
+            out.plans.add(plan);
+        }
+        return out;
+    }
+
+    /** Starts a level: its items, its quota, and the money players must keep for the later levels. */
+    private void beginLevel(AuctionState state, int index, long now) {
+        LevelPlan plan = state.plans.get(index);
+        state.levelIndex = index;
+        state.lots = plan.lots;
+        state.quota = plan.quota;
+        state.maxBase = plan.maxBase;
+        state.totalToSell = plan.totalToSell;
+        state.soldCount = 0;
+        state.unsoldRun = 0;
+        state.wonCount = new HashMap<>();
+        state.currentSlot = 0;
+        state.currentHighestBid = 0;
+        state.currentHighestBidder = null;
+        state.currentHighestBidderToken = null;
+        state.lastResult = null;
+        state.notice = plan.notice;
+        long reserve = 0;
+        for (int j = index + 1; j < state.plans.size(); j++) reserve += state.plans.get(j).quota * state.plans.get(j).maxBase;
+        state.futureReserve = reserve;
+        state.phase = "BIDDING";
+        state.bidDeadlineMs = now + state.bidDurationSeconds * 1000L;
+    }
+
+    /** The host starts the next level without waiting for the break to end. */
+    public AuctionStateDto startNextLevel(String roomCode, String hostToken) {
+        AuctionRoom room = findRoom(roomCode);
+        AuctionState state = auctionStates.get(room.getRoomCode());
+        if (state == null) throw new IllegalStateException("Auction has not started");
+        AuctionPlayer host = auctionPlayerRepository.findByPlayerToken(hostToken)
+                .orElseThrow(() -> new ResourceNotFoundException("Player not found"));
+        if (!Boolean.TRUE.equals(host.getIsHost()) || !host.getAuctionRoom().getId().equals(room.getId()))
+            throw new IllegalStateException("Only the host can start the next level");
+        synchronized (state) {
+            if (!"LEVEL_BREAK".equals(state.phase)) throw new IllegalStateException("No level is waiting to start");
+            beginLevel(state, state.levelIndex + 1, System.currentTimeMillis());
+            return buildStateDto(room.getRoomCode(), room, state);
+        }
     }
 
     public AuctionStateDto placeBid(String roomCode, String playerToken, Long amount) {
@@ -416,7 +511,7 @@ public class AuctionService {
             if (amount < min) throw new IllegalStateException("Minimum bid is " + min);
             if (amount > player.getRemainingBudget()) throw new IllegalStateException("Not enough purse left");
             // keep enough money to still buy the rest of your items
-            long reserve = (long) Math.max(0, state.quota - won - 1) * state.maxBase;
+            long reserve = (long) Math.max(0, state.quota - won - 1) * state.maxBase + state.futureReserve;
             long maxBid = player.getRemainingBudget() - reserve;
             if (amount > maxBid)
                 throw new IllegalStateException("Your max bid is " + Math.max(0, maxBid) + " (keep money for your other items)");
@@ -467,6 +562,7 @@ public class AuctionService {
             long now = System.currentTimeMillis();
             return ("BIDDING".equals(s.phase) && now >= s.bidDeadlineMs)
                     || ("SOLD".equals(s.phase) && now >= s.nextLotAtMs)
+                    || ("LEVEL_BREAK".equals(s.phase) && now >= s.breakUntilMs)
                     || ("COMPLETED".equals(s.phase) && now - s.completedAtMs > KEEP_COMPLETED_MS);
         }
     }
@@ -492,6 +588,12 @@ public class AuctionService {
                 case "SOLD":
                     if (now >= state.nextLotAtMs) {
                         advance(room, state, now);
+                        return Optional.of(buildStateDto(roomCode, room, state));
+                    }
+                    break;
+                case "LEVEL_BREAK":
+                    if (now >= state.breakUntilMs) {
+                        beginLevel(state, state.levelIndex + 1, now);
                         return Optional.of(buildStateDto(roomCode, room, state));
                     }
                     break;
@@ -528,7 +630,7 @@ public class AuctionService {
         AuctionLotDto lot = state.lots.get(state.currentSlot);
         SoldItemDto res = new SoldItemDto();
         res.slot = state.currentSlot + 1; res.type = lot.type; res.name = lot.name;
-        res.imagePath = lot.imagePath; res.power = lot.power;
+        res.imagePath = lot.imagePath; res.power = lot.power; res.level = state.levelIndex + 1;
 
         AuctionPlayer winner = state.currentHighestBidderToken == null ? null
                 : auctionPlayerRepository.findByPlayerToken(state.currentHighestBidderToken).orElse(null);
@@ -547,6 +649,7 @@ public class AuctionService {
             bid.setItemName(lot.name);
             bid.setItemImage(lot.imagePath);
             bid.setItemPower(lot.power);
+            bid.setLevel(res.level);
             auctionBidRepository.save(bid);
 
             res.winner = winner.getUsername();
@@ -579,7 +682,15 @@ public class AuctionService {
         boolean allBought = state.soldCount >= state.totalToSell;
         boolean stalled = state.unsoldRun >= MAX_UNSOLD_PASSES * Math.max(1, state.totalToSell - state.soldCount);
         if (allBought || stalled || state.currentSlot >= state.lots.size()) {
-            if (!allBought) state.notice = "The auction ended because nobody is bidding on the remaining items.";
+            boolean lastLevel = state.levelIndex + 1 >= state.plans.size();
+            if (!allBought) state.notice = lastLevel
+                    ? "The auction ended because nobody is bidding on the remaining items."
+                    : "Level " + (state.levelIndex + 1) + " ended because nobody is bidding on the remaining items.";
+            if (!lastLevel) {
+                state.phase = "LEVEL_BREAK";
+                state.breakUntilMs = now + LEVEL_BREAK_MS;
+                return;
+            }
             state.phase = "COMPLETED";
             state.completedAtMs = now;
             room.setStatus(AuctionRoom.AuctionStatus.COMPLETED);
@@ -592,18 +703,21 @@ public class AuctionService {
 
     // ── Building the lots ─────────────────────────────────────────────────────
 
-    private LotsResult buildLots(AuctionRoom room) {
-        AuctionCategories.Cat cat = AuctionCategories.get(room.getCategoryId());
-        int total = room.getTotalMovies();
+    private LotsResult buildLots(LevelConfig lc, String genreIds, int total, Set<String> blocked) {
+        AuctionCategories.Cat cat = AuctionCategories.get(lc.categoryId);
         LotsResult out = new LotsResult();
 
         // only movies that have a real rating from enough reviews (no "rating n/a" movies)
-        List<MovieResponse> all = rated(moviePool(room.getLanguage(), parseGenre(room.getGenreIds())));
+        List<MovieResponse> all = rated(moviePool(lc.language, parseGenre(genreIds)));
         double mean = meanRating(all);
-        List<MovieResponse> pool = filterYears(all, room.getYearFrom(), room.getYearTo());
-        boolean yearActive = room.getYearFrom() != null || room.getYearTo() != null;
+        List<MovieResponse> inYears = filterYears(all, lc.yearFrom, lc.yearTo);
+        // movies already used by an earlier level of this auction are not used again
+        final List<MovieResponse> pool = blocked.isEmpty() ? inYears
+                : inYears.stream().filter(m -> !blocked.contains(movieKey(m))).collect(Collectors.toList());
+        boolean yearActive = lc.yearFrom != null || lc.yearTo != null;
         Map<String, double[]> stats = personStats(pool);
-        Map<String, Integer> recency = recentKeys(room.getLanguage());
+        Map<String, Integer> recency = recentKeys(lc.language);
+        for (String k : blocked) recency.put(k, -1);
         People db = people();
 
         switch (cat.kind) {
@@ -667,7 +781,7 @@ public class AuctionService {
             out.notices.add("Only " + out.lots.size() + " items match \"" + cat.label
                     + "\" for these settings, so no unrelated items were added.");
 
-        out.lots = orderLots(out.lots, room.getShuffleMode());
+        out.lots = orderLots(out.lots, lc.shuffleMode);
         return out;
     }
 
@@ -796,7 +910,11 @@ public class AuctionService {
         if (n <= 0 || lots.isEmpty()) return new ArrayList<>();
         List<AuctionLotDto> fresh = new ArrayList<>();
         List<AuctionLotDto> used = new ArrayList<>();
-        for (AuctionLotDto l : lots) (recency.containsKey(l.key) ? used : fresh).add(l);
+        for (AuctionLotDto l : lots) {
+            Integer r = recency.get(l.key);
+            if (r != null && r < 0) continue;      // used by an earlier level of this auction
+            (r != null ? used : fresh).add(l);
+        }
 
         List<AuctionLotDto> sorted = new ArrayList<>(fresh);
         sorted.sort((a, b) -> Integer.compare(b.power, a.power));
@@ -1271,6 +1389,63 @@ public class AuctionService {
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 
+    /** The levels typed by the host, cleaned. Without levels, the old single fields make one level. */
+    private List<LevelConfig> cleanLevels(CreateAuctionRequest req) {
+        List<LevelConfig> src = new ArrayList<>();
+        if (req.levels != null && !req.levels.isEmpty()) {
+            src.addAll(req.levels);
+        } else {
+            LevelConfig one = new LevelConfig();
+            one.categoryId = req.categoryId; one.language = req.language; one.itemsPerPlayer = req.itemsPerPlayer;
+            one.yearFrom = req.yearFrom; one.yearTo = req.yearTo; one.shuffleMode = req.shuffleMode;
+            src.add(one);
+        }
+        if (src.size() > MAX_LEVELS) throw new IllegalStateException("You can add at most " + MAX_LEVELS + " levels");
+        List<LevelConfig> out = new ArrayList<>();
+        for (LevelConfig in : src) {
+            LevelConfig lc = new LevelConfig();
+            lc.categoryId = AuctionCategories.exists(in.categoryId) ? in.categoryId : "MIXED";
+            lc.language = in.language != null && (in.language.equals("all") || SUPPORTED_LANGUAGES.contains(in.language)) ? in.language : "ta";
+            lc.itemsPerPlayer = clamp(in.itemsPerPlayer, 1, 15, 5);
+            Integer yf = validYear(in.yearFrom), yt = validYear(in.yearTo);
+            if (yf != null && yt != null && yf > yt) { Integer t = yf; yf = yt; yt = t; }
+            lc.yearFrom = yf; lc.yearTo = yt;
+            lc.shuffleMode = in.shuffleMode != null && SHUFFLES.contains(in.shuffleMode) ? in.shuffleMode : "RANDOM";
+            out.add(lc);
+        }
+        return out;
+    }
+
+    private String encodeLevels(List<LevelConfig> levels) {
+        return levels.stream().map(l -> String.join(",", l.categoryId, l.language, String.valueOf(l.itemsPerPlayer),
+                l.yearFrom == null ? "" : String.valueOf(l.yearFrom), l.yearTo == null ? "" : String.valueOf(l.yearTo),
+                l.shuffleMode)).collect(Collectors.joining(";"));
+    }
+
+    private List<LevelConfig> decodeLevels(AuctionRoom room) {
+        List<LevelConfig> out = new ArrayList<>();
+        if (room.getLevels() != null && !room.getLevels().isEmpty()) {
+            for (String part : room.getLevels().split(";")) {
+                String[] f = part.split(",", -1);
+                if (f.length < 6) continue;
+                LevelConfig lc = new LevelConfig();
+                lc.categoryId = f[0]; lc.language = f[1]; lc.itemsPerPlayer = Integer.parseInt(f[2]);
+                lc.yearFrom = f[3].isEmpty() ? null : Integer.valueOf(f[3]);
+                lc.yearTo = f[4].isEmpty() ? null : Integer.valueOf(f[4]);
+                lc.shuffleMode = f[5];
+                out.add(lc);
+            }
+        }
+        if (out.isEmpty()) {   // rooms made before levels existed
+            LevelConfig lc = new LevelConfig();
+            lc.categoryId = room.getCategoryId(); lc.language = room.getLanguage();
+            lc.itemsPerPlayer = room.getItemsPerPlayer() == null ? 5 : room.getItemsPerPlayer();
+            lc.yearFrom = room.getYearFrom(); lc.yearTo = room.getYearTo(); lc.shuffleMode = room.getShuffleMode();
+            out.add(lc);
+        }
+        return out;
+    }
+
     private long baseFor(String type) {
         switch (type) {
             case "ACTOR": return 8L;
@@ -1323,6 +1498,17 @@ public class AuctionService {
             dto.timeRemainingMs = 0L;
         if (!reveal && state.currentSlot < state.lots.size())
             dto.currentLot = publicLot(state.lots.get(state.currentSlot));
+        if (!state.plans.isEmpty()) {
+            dto.levelNumber = state.levelIndex + 1;
+            dto.levelCount = state.plans.size();
+            dto.levelLabel = state.plans.get(state.levelIndex).label;
+            dto.futureReserve = state.futureReserve;
+            if ("LEVEL_BREAK".equals(state.phase)) {
+                dto.timeRemainingMs = Math.max(0, state.breakUntilMs - now);
+                dto.currentLot = null;
+                if (state.levelIndex + 1 < state.plans.size()) dto.nextLevelLabel = state.plans.get(state.levelIndex + 1).label;
+            }
+        }
         return dto;
     }
 
@@ -1339,7 +1525,7 @@ public class AuctionService {
         if (s == null || reveal) return s;
         SoldItemDto c = new SoldItemDto();
         c.slot = s.slot; c.type = s.type; c.name = s.name; c.imagePath = s.imagePath;
-        c.winner = s.winner; c.amount = s.amount;
+        c.winner = s.winner; c.amount = s.amount; c.level = s.level;
         c.power = null;
         return c;
     }
@@ -1358,6 +1544,7 @@ public class AuctionService {
                 w.name = b.getItemName(); w.image = b.getItemImage();
                 w.power = reveal ? (b.getItemPower() == null ? 0 : b.getItemPower()) : null;
                 w.bidAmount = b.getWinningBid();
+                w.level = b.getLevel() == null ? 1 : b.getLevel();
                 return w;
             }).collect(Collectors.toList());
             r.totalPower = reveal ? r.wonItems.stream().mapToInt(w -> w.power).sum() : null;
@@ -1374,7 +1561,19 @@ public class AuctionService {
         AuctionCategories.Cat cat = AuctionCategories.get(room.getCategoryId());
         r.categoryId = cat.id; r.categoryLabel = cat.label; r.categoryNote = cat.note;
         r.yearFrom = room.getYearFrom(); r.yearTo = room.getYearTo();
-        r.itemsPerPlayer = room.getItemsPerPlayer() == null ? 5 : room.getItemsPerPlayer();
+        r.levels = new ArrayList<>();
+        int totalPerPlayer = 0;
+        List<LevelConfig> lv = decodeLevels(room);
+        for (int i = 0; i < lv.size(); i++) {
+            LevelConfig lc = lv.get(i);
+            LevelInfo li = new LevelInfo();
+            li.number = i + 1; li.categoryId = lc.categoryId; li.categoryLabel = AuctionCategories.get(lc.categoryId).label;
+            li.language = lc.language; li.itemsPerPlayer = lc.itemsPerPlayer;
+            li.yearFrom = lc.yearFrom; li.yearTo = lc.yearTo; li.shuffleMode = lc.shuffleMode;
+            r.levels.add(li);
+            totalPerPlayer += lc.itemsPerPlayer;
+        }
+        r.itemsPerPlayer = totalPerPlayer;
         r.startPrice = room.getStartPrice();
         r.bidStep = room.getBidStep() == null ? 1 : room.getBidStep();
         r.extendSeconds = room.getExtendSeconds() == null ? 5 : room.getExtendSeconds();

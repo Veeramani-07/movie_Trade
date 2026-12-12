@@ -19,6 +19,7 @@ public class AuctionBid {
     private String itemName;
     private String itemImage;
     private Integer itemPower;
+    private Integer level = 1;          // which level of the auction this item was sold in
 
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
@@ -40,6 +41,8 @@ public class AuctionBid {
     public void setItemName(String itemName) { this.itemName = itemName; }
     public String getItemImage() { return itemImage; }
     public void setItemImage(String itemImage) { this.itemImage = itemImage; }
+    public Integer getLevel() { return level; }
+    public void setLevel(Integer level) { this.level = level; }
     public Integer getItemPower() { return itemPower; }
     public void setItemPower(Integer itemPower) { this.itemPower = itemPower; }
 }

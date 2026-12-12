@@ -70,6 +70,7 @@ export const auctionAPI = {
   start: (code, token) => api.post(`/auction/${code}/start`, {}, auth(token)),
   bid: (code, token, amount) => api.post(`/auction/${code}/bid`, { amount }, auth(token)),
   pause: (code, token) => api.post(`/auction/${code}/pause`, {}, auth(token)),
+  nextLevel: (code, token) => api.post(`/auction/${code}/next-level`, {}, auth(token)),
 };
 
 export const leaderboardAPI = {

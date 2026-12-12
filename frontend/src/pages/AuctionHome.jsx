@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { auctionAPI } from '../services/api';
 
@@ -16,6 +16,12 @@ const SHUFFLES = [
   ['MIXED_TIERS', 'Mix of strong and weak'],
 ];
 
+// one level = its own category, language, items for each player, release years and order
+const newLevel = (language = 'ta') => ({
+  group: 'Classic', categoryId: 'MIXED', language, perPlayer: 3, yearFrom: '', yearTo: '', shuffleMode: 'RANDOM',
+});
+const MAX_LEVELS = 8;
+
 const saveSession = (code, token, username) =>
   sessionStorage.setItem(`auction_${code}`, JSON.stringify({ token, username }));
 
@@ -27,8 +33,6 @@ const AuctionHome = () => {
 
   const [cUser, setCUser] = useState('');
   const [roomName, setRoomName] = useState('');
-  const [language, setLanguage] = useState('ta');
-  const [perPlayer, setPerPlayer] = useState(5);
   const [budget, setBudget] = useState('100');
   const [startPrice, setStartPrice] = useState('5');
   const [seconds, setSeconds] = useState('15');
@@ -36,11 +40,7 @@ const AuctionHome = () => {
   const [step, setStep] = useState('1');
   const [maxPlayers, setMaxPlayers] = useState(8);
   const [groups, setGroups] = useState([]);
-  const [group, setGroup] = useState('Classic');
-  const [categoryId, setCategoryId] = useState('MIXED');
-  const [yearFrom, setYearFrom] = useState('');
-  const [yearTo, setYearTo] = useState('');
-  const [shuffleMode, setShuffleMode] = useState('RANDOM');
+  const [levels, setLevels] = useState([newLevel()]);
 
   const [jUser, setJUser] = useState('');
   const [code, setCode] = useState((params.get('code') || '').toUpperCase());
@@ -52,26 +52,31 @@ const AuctionHome = () => {
     auctionAPI.categories().then(r => setGroups(r.data || [])).catch(() => {});
   }, []);
 
-  const items = useMemo(() => (groups.find(g => g.group === group)?.items) || [], [groups, group]);
-  const selected = useMemo(() => items.find(i => i.id === categoryId), [items, categoryId]);
-
-  const changeGroup = (g) => {
-    setGroup(g);
+  const updateLevel = (i, patch) => setLevels(ls => ls.map((l, j) => (j === i ? { ...l, ...patch } : l)));
+  const changeGroup = (i, g) => {
     const first = groups.find(x => x.group === g)?.items?.[0];
-    if (first) setCategoryId(first.id);
+    updateLevel(i, { group: g, categoryId: first ? first.id : 'MIXED' });
   };
+  const addLevel = () => setLevels(ls => (ls.length >= MAX_LEVELS ? ls : [...ls, newLevel(ls[ls.length - 1].language)]));
+  const removeLevel = (i) => setLevels(ls => (ls.length <= 1 ? ls : ls.filter((_, j) => j !== i)));
+  const totalEach = levels.reduce((sum, l) => sum + l.perPlayer, 0);
 
   const create = async () => {
     if (!cUser.trim()) { setError('Enter your name to create an auction'); return; }
+    if (Number(budget) < totalEach * Number(startPrice)) {
+      setError(`Purse must be at least ${totalEach * Number(startPrice)} (${totalEach} items each in all levels x starting price ${startPrice})`);
+      return;
+    }
     setLoading(true); setError('');
     try {
       const r = await auctionAPI.create({
-        username: cUser.trim(), roomName: roomName.trim() || 'Movie Auction', language,
-        itemsPerPlayer: perPlayer, budgetPerPlayer: Number(budget), startPrice: Number(startPrice), bidDurationSeconds: Number(seconds),
+        username: cUser.trim(), roomName: roomName.trim() || 'Movie Auction',
+        budgetPerPlayer: Number(budget), startPrice: Number(startPrice), bidDurationSeconds: Number(seconds),
         extendSeconds: Number(extend), bidStep: Number(step), maxPlayers,
-        categoryId, shuffleMode,
-        yearFrom: yearFrom ? Number(yearFrom) : null,
-        yearTo: yearTo ? Number(yearTo) : null,
+        levels: levels.map(l => ({
+          categoryId: l.categoryId, language: l.language, itemsPerPlayer: l.perPlayer, shuffleMode: l.shuffleMode,
+          yearFrom: l.yearFrom ? Number(l.yearFrom) : null, yearTo: l.yearTo ? Number(l.yearTo) : null,
+        })),
       });
       saveSession(r.data.roomCode, r.data.playerToken, cUser.trim());
       navigate(`/auction/${r.data.roomCode}`);
@@ -116,44 +121,64 @@ const AuctionHome = () => {
               <input className="input-field" value={roomName} onChange={e => setRoomName(e.target.value)} placeholder="Friday Night Auction" />
             </div>
 
-            <div className="bg-black/40 border border-gray-800 rounded-lg p-3 space-y-3">
-              <div className="text-yellow-400 text-sm font-semibold">What do you want to auction?</div>
-              <div className="grid grid-cols-1 gap-3">
-                <select className="input-field" value={group} onChange={e => changeGroup(e.target.value)}>
-                  {groups.length === 0 && <option value="Classic">Classic</option>}
-                  {groups.map(g => <option key={g.group} value={g.group}>{g.group}</option>)}
-                </select>
-                <select className="input-field" value={categoryId} onChange={e => setCategoryId(e.target.value)}>
-                  {items.length === 0 && <option value="MIXED">Mixed: movies + actors + directors</option>}
-                  {items.map(i => <option key={i.id} value={i.id}>{i.label}</option>)}
-                </select>
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="text-yellow-400 text-sm font-semibold">Levels ({levels.length})</div>
+                <div className="text-gray-500 text-xs">Each player buys {totalEach} items in all</div>
               </div>
-              {selected?.note && <p className="text-gray-500 text-xs">{selected.note}</p>}
+              {levels.map((l, i) => {
+                const items = groups.find(g => g.group === l.group)?.items || [];
+                const note = items.find(x => x.id === l.categoryId)?.note;
+                return (
+                  <div key={i} className="bg-black/40 border border-gray-800 rounded-lg p-3 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div className="text-white font-semibold text-sm">Level {i + 1}</div>
+                      {levels.length > 1 && (
+                        <button type="button" onClick={() => removeLevel(i)} className="text-gray-500 hover:text-red-400 text-xs">Remove</button>
+                      )}
+                    </div>
+                    <select className="input-field" value={l.group} onChange={e => changeGroup(i, e.target.value)}>
+                      {groups.length === 0 && <option value="Classic">Classic</option>}
+                      {groups.map(g => <option key={g.group} value={g.group}>{g.group}</option>)}
+                    </select>
+                    <select className="input-field" value={l.categoryId} onChange={e => updateLevel(i, { categoryId: e.target.value })}>
+                      {items.length === 0 && <option value="MIXED">Mixed: movies + actors + directors</option>}
+                      {items.map(x => <option key={x.id} value={x.id}>{x.label}</option>)}
+                    </select>
+                    {note && <p className="text-gray-500 text-xs">{note}</p>}
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="text-gray-400 text-xs mb-1 block">Language</label>
+                        <select className="input-field" value={l.language} onChange={e => updateLevel(i, { language: e.target.value })}><Opts options={LANGS} /></select>
+                      </div>
+                      <div>
+                        <label className="text-gray-400 text-xs mb-1 block">Items each player buys</label>
+                        <select className="input-field" value={l.perPlayer} onChange={e => updateLevel(i, { perPlayer: Number(e.target.value) })}>
+                          <Opts options={[[1, '1'], [2, '2'], [3, '3'], [4, '4'], [5, '5'], [6, '6'], [8, '8'], [10, '10']]} />
+                        </select>
+                      </div>
+                      <div>
+                        <label className="text-gray-400 text-xs mb-1 block">Movies released from</label>
+                        <select className="input-field" value={l.yearFrom} onChange={e => updateLevel(i, { yearFrom: e.target.value })}><Opts options={YEAR_FROM} /></select>
+                      </div>
+                      <div>
+                        <label className="text-gray-400 text-xs mb-1 block">Up to</label>
+                        <select className="input-field" value={l.yearTo} onChange={e => updateLevel(i, { yearTo: e.target.value })}><Opts options={YEAR_TO} /></select>
+                      </div>
+                      <div className="col-span-2">
+                        <label className="text-gray-400 text-xs mb-1 block">Order of items</label>
+                        <select className="input-field" value={l.shuffleMode} onChange={e => updateLevel(i, { shuffleMode: e.target.value })}><Opts options={SHUFFLES} /></select>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+              {levels.length < MAX_LEVELS && (
+                <button type="button" onClick={addLevel} className="btn-secondary w-full text-sm">➕ Add level</button>
+              )}
             </div>
 
             <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="text-gray-400 text-sm mb-1 block">Language</label>
-                <select className="input-field" value={language} onChange={e => setLanguage(e.target.value)}><Opts options={LANGS} /></select>
-              </div>
-              <div>
-                <label className="text-gray-400 text-sm mb-1 block">Items each player buys</label>
-                <select className="input-field" value={perPlayer} onChange={e => setPerPlayer(Number(e.target.value))}>
-                  <Opts options={[[2, '2'], [3, '3'], [4, '4'], [5, '5'], [6, '6'], [8, '8'], [10, '10']]} />
-                </select>
-              </div>
-              <div>
-                <label className="text-gray-400 text-sm mb-1 block">Movies released from</label>
-                <select className="input-field" value={yearFrom} onChange={e => setYearFrom(e.target.value)}><Opts options={YEAR_FROM} /></select>
-              </div>
-              <div>
-                <label className="text-gray-400 text-sm mb-1 block">Up to</label>
-                <select className="input-field" value={yearTo} onChange={e => setYearTo(e.target.value)}><Opts options={YEAR_TO} /></select>
-              </div>
-              <div className="col-span-2">
-                <label className="text-gray-400 text-sm mb-1 block">Order of items</label>
-                <select className="input-field" value={shuffleMode} onChange={e => setShuffleMode(e.target.value)}><Opts options={SHUFFLES} /></select>
-              </div>
               <div>
                 <label className="text-gray-400 text-sm mb-1 block">Purse each (₹ Cr)</label>
                 <input type="number" min="1" className="input-field" value={budget} onChange={e => setBudget(e.target.value)} />
@@ -206,6 +231,7 @@ const AuctionHome = () => {
             <div className="text-gray-500 text-xs leading-relaxed pt-2 border-t border-gray-800">
               <p className="mb-1">How it works</p>
               <p>• Every player gets the same purse.</p>
+              <p>• Add several levels (Movie, Hero, Villain...). Each level has its own category, language, years and order, with a short break between levels.</p>
               <p>• Items for the chosen category come up one by one.</p>
               <p>• Every bid adds a few seconds (never above the bid timer). Highest bid when the timer ends wins.</p>
               <p>• Every player buys the same number of items. Unsold items come back again.</p>

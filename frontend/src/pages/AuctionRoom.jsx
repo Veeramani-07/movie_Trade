@@ -50,7 +50,7 @@ const Countdown = ({ snapshot, totalMs, paused }) => {
   );
 };
 
-const PlayerPanel = ({ players, me, showItems, quota }) => (
+const PlayerPanel = ({ players, me, showItems, quota, levelNo = 1, multi = false }) => (
   <div className="space-y-3">
     {players.map(p => (
       <div key={p.id} className={`card ${p.username === me ? 'border-red-600' : ''}`}>
@@ -63,12 +63,16 @@ const PlayerPanel = ({ players, me, showItems, quota }) => (
         </div>
         {showItems && (
           <>
-            <div className="text-gray-500 text-xs mt-1">{p.wonItems.length}{quota ? `/${quota}` : ''} items</div>
+            <div className="text-gray-500 text-xs mt-1">
+              {multi
+                ? `Level ${levelNo}: ${p.wonItems.filter(w => (w.level || 1) === levelNo).length}${quota ? `/${quota}` : ''} • all levels: ${p.wonItems.length}`
+                : `${p.wonItems.length}${quota ? `/${quota}` : ''} items`}
+            </div>
             {p.wonItems.length > 0 && (
               <div className="mt-2 space-y-1">
                 {p.wonItems.map((w, i) => (
                   <div key={i} className="flex justify-between text-xs text-gray-300">
-                    <span>{typeOf(w.type).icon} {w.name}</span>
+                    <span>{multi && <span className="text-gray-600 mr-1">L{w.level || 1}</span>}{typeOf(w.type).icon} {w.name}</span>
                     <span className="text-gray-500">{cr(w.bidAmount)}</span>
                   </div>
                 ))}
@@ -141,7 +145,7 @@ const AuctionRoom = () => {
 
   const phase = state?.phase || room?.status || 'WAITING';
   const paused = !!state?.paused;
-  const players = state?.players || room?.players || [];
+  const players = useMemo(() => state?.players || room?.players || [], [state, room]);
   const me = players.find(p => p.username === session?.username);
   const isHost = !!me?.isHost;
   const lot = state?.currentLot;
@@ -151,14 +155,30 @@ const AuctionRoom = () => {
   const bidStep = room?.bidStep || 1;
   const minBid = lot ? (hasBid ? highest + bidStep : lot.basePrice) : 0;
   const quota = state?.quota || 0;
-  const won = me?.wonItems?.length || 0;
+  const levelNo = state?.levelNumber || 1;
+  const levelCount = state?.levelCount || room?.levels?.length || 1;
+  const multi = levelCount > 1;
+  const won = (me?.wonItems || []).filter(w => (w.level || 1) === levelNo).length;   // items bought in this level
   const full = quota > 0 && won >= quota;
   // keep enough purse to still buy the rest of your items
-  const maxBid = (me?.remainingBudget ?? 0) - Math.max(0, quota - won - 1) * (state?.maxBase || 0);
+  const maxBid = (me?.remainingBudget ?? 0) - Math.max(0, quota - won - 1) * (state?.maxBase || 0) - (state?.futureReserve || 0);
   const totalMs = Math.max((room?.bidDurationSeconds || 20) * 1000, clock.ms);
 
   const standings = useMemo(() => [...players].sort((a, b) =>
     (b.totalPower - a.totalPower) || (b.remainingBudget - a.remainingBudget)), [players]);
+
+  // how every player did in each level (power is revealed only when the auction is over)
+  const levelResults = useMemo(() => {
+    const out = [];
+    for (let lv = 1; lv <= levelCount; lv += 1) {
+      const rows = players.map(p => {
+        const items = p.wonItems.filter(w => (w.level || 1) === lv);
+        return { username: p.username, items, power: items.reduce((sum, w) => sum + (w.power || 0), 0) };
+      }).sort((a, b) => b.power - a.power);
+      out.push({ level: lv, label: room?.levels?.[lv - 1]?.categoryLabel || `Level ${lv}`, rows });
+    }
+    return out;
+  }, [players, levelCount, room]);
 
   const start = async () => {
     setError('');
@@ -180,6 +200,12 @@ const AuctionRoom = () => {
     catch (e) { setError(e.response?.data?.error || 'Could not pause'); }
   };
 
+  const nextLevel = async () => {
+    setError('');
+    try { const r = await auctionAPI.nextLevel(roomCode, session.token); applyState(r.data); }
+    catch (e) { setError(e.response?.data?.error || 'Could not start the next level'); }
+  };
+
   const copyLink = () => {
     const link = `${window.location.origin}/auction?code=${roomCode}`;
     navigator.clipboard?.writeText(link).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); });
@@ -193,8 +219,8 @@ const AuctionRoom = () => {
     </div>
   );
 
-  const years = room && (room.yearFrom || room.yearTo)
-    ? `${room.yearFrom || 'Any'} to ${room.yearTo || 'now'}` : 'Any year';
+  const yearsText = (l) => ((l.yearFrom || l.yearTo) ? `${l.yearFrom || 'Any'} to ${l.yearTo || 'now'}` : 'Any year');
+  const langText = (code) => (code === 'all' ? 'Mixed languages' : (code || '').toUpperCase());
 
   return (
     <div className="min-h-screen bg-black pt-20 pb-10 px-4">
@@ -204,7 +230,9 @@ const AuctionRoom = () => {
             <h1 className="text-2xl font-black text-white">🔨 {room?.roomName || 'Movie Auction'}</h1>
             <div className="flex items-center gap-3 mt-1 text-xs flex-wrap">
               <span className="text-gray-500">Code: <b className="text-white tracking-widest">{roomCode}</b></span>
-              {room?.categoryLabel && <span className="bg-gray-800 text-yellow-400 px-2 py-1 rounded-full font-semibold">{room.categoryLabel}</span>}
+              {multi && phase !== 'WAITING' && state?.levelLabel
+                ? <span className="bg-gray-800 text-yellow-400 px-2 py-1 rounded-full font-semibold">Level {levelNo}/{levelCount}: {state.levelLabel}</span>
+                : (room?.categoryLabel && <span className="bg-gray-800 text-yellow-400 px-2 py-1 rounded-full font-semibold">{multi ? `${levelCount} levels` : room.categoryLabel}</span>)}
               <span className={`px-2 py-1 rounded-full font-semibold ${wsLive ? 'bg-green-900/40 text-green-400' : 'bg-gray-800 text-gray-500'}`}>
                 {wsLive ? '● Live' : '○ Connecting...'}
               </span>
@@ -229,16 +257,26 @@ const AuctionRoom = () => {
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <div className="space-y-4">
               <div className="card space-y-2">
+                <h3 className="text-white font-semibold text-sm uppercase tracking-wider">Levels ({room?.levels?.length || 1})</h3>
+                {(room?.levels || []).map(l => (
+                  <div key={l.number} className="border-t border-gray-800 pt-2 first:border-0 first:pt-0">
+                    <div className="text-white text-sm font-semibold">Level {l.number}: {l.categoryLabel}</div>
+                    <div className="text-gray-500 text-xs">
+                      {langText(l.language)} • {l.itemsPerPlayer} each • {yearsText(l)} • {SHUFFLE_LABEL[l.shuffleMode] || l.shuffleMode}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="card space-y-2">
                 <h3 className="text-white font-semibold text-sm uppercase tracking-wider">Auction Settings</h3>
-                {[['Category', room?.categoryLabel], ['Language', room && (room.language === 'all' ? 'Mixed (all languages)' : room.language?.toUpperCase())], ['Items each player buys', room?.itemsPerPlayer],
-                  ['Movie years', years], ['Order', room && (SHUFFLE_LABEL[room.shuffleMode] || room.shuffleMode)],
+                {[['Items each player buys', room?.itemsPerPlayer],
                   ['Purse each', room && cr(room.budgetPerPlayer)], ['Starting price', room && (room.startPrice ? cr(room.startPrice) : 'By item type')],
                   ['Smallest raise', room && cr(room.bidStep || 1)],
                   ['Bid timer', room && `${room.bidDurationSeconds}s (+${room.extendSeconds ?? 5}s per bid, never above ${room.bidDurationSeconds}s)`],
                   ['Max players', room?.maxPlayers]].map(([l, v]) => (
                   <div key={l} className="flex justify-between text-sm gap-3"><span className="text-gray-500">{l}</span><span className="text-white text-right">{v || '—'}</span></div>
                 ))}
-                {room?.categoryNote && <p className="text-gray-500 text-xs pt-2 border-t border-gray-800">{room.categoryNote}</p>}
+                {room?.categoryNote && !multi && <p className="text-gray-500 text-xs pt-2 border-t border-gray-800">{room.categoryNote}</p>}
               </div>
               <button onClick={copyLink} className="btn-secondary w-full text-sm">{copied ? '✓ Link copied' : '📋 Copy invite link'}</button>
             </div>
@@ -322,7 +360,45 @@ const AuctionRoom = () => {
 
             <div className="space-y-3">
               <h3 className="text-white font-bold">Teams</h3>
-              <PlayerPanel players={players} me={session.username} showItems={true} quota={quota} />
+              <PlayerPanel players={players} me={session.username} showItems={true} quota={quota} levelNo={levelNo} multi={multi} />
+            </div>
+          </div>
+        )}
+
+        {phase === 'LEVEL_BREAK' && (
+          <div className="space-y-6">
+            <div className="text-center py-4 fade-in">
+              <div className="text-5xl mb-2">✅</div>
+              <div className="text-white text-2xl font-black">Level {levelNo} complete</div>
+              {state?.nextLevelLabel && (
+                <div className="text-gray-400 mt-1">Next: Level {levelNo + 1} • <b className="text-yellow-400">{state.nextLevelLabel}</b></div>
+              )}
+              <div className="max-w-xs mx-auto mt-4"><Countdown snapshot={clock} totalMs={60000} paused={false} /></div>
+              {isHost
+                ? <button onClick={nextLevel} className="btn-gold mt-4">▶ Start Level {levelNo + 1} now</button>
+                : <p className="text-gray-500 text-sm mt-3">The next level starts when the host is ready, or when the timer ends.</p>}
+            </div>
+            <h3 className="text-white font-bold">Bought in Level {levelNo}</h3>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {players.map(p => {
+                const mine = p.wonItems.filter(w => (w.level || 1) === levelNo);
+                return (
+                  <div key={p.id} className={`card ${p.username === session.username ? 'border-red-600' : ''}`}>
+                    <div className="flex items-center justify-between mb-2">
+                      <div className="text-white font-semibold">{p.username}{p.username === session.username && <span className="text-blue-400 text-xs ml-1">(You)</span>}</div>
+                      <div className="text-green-400 font-bold text-sm">{cr(p.remainingBudget)}</div>
+                    </div>
+                    {mine.length === 0
+                      ? <div className="text-gray-600 text-sm">Nothing bought in this level</div>
+                      : mine.map((w, j) => (
+                        <div key={j} className="flex justify-between text-sm text-gray-300 py-1 border-t border-gray-800">
+                          <span>{typeOf(w.type).icon} {w.name}</span>
+                          <span className="text-gray-500">{cr(w.bidAmount)}</span>
+                        </div>
+                      ))}
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}
@@ -338,6 +414,26 @@ const AuctionRoom = () => {
                 <div className="text-gray-500 text-xs mt-1">Power comes from movie reviews: ratings weighted by how many people reviewed each one.</div>
               </div>
             )}
+            {multi && (
+              <div>
+                <h3 className="text-white font-bold mb-3">Level by level</h3>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {levelResults.map(lr => (
+                    <div key={lr.level} className="card">
+                      <div className="text-white font-semibold text-sm mb-2">Level {lr.level}: {lr.label}</div>
+                      {lr.rows.map((r, k) => (
+                        <div key={r.username} className="flex justify-between text-sm py-1 border-t border-gray-800 first:border-0">
+                          <span className={k === 0 && r.power > 0 ? 'text-yellow-400 font-semibold' : 'text-gray-300'}>
+                            {k === 0 && r.power > 0 ? '🏆 ' : ''}{r.username}
+                          </span>
+                          <span className="text-gray-400">{r.power}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {standings.map((p, i) => (
                 <div key={p.id} className={`card ${i === 0 ? 'border-yellow-500' : ''}`}>
@@ -350,7 +446,7 @@ const AuctionRoom = () => {
                     ? <div className="text-gray-600 text-sm">No items won</div>
                     : p.wonItems.map((w, j) => (
                       <div key={j} className="flex justify-between text-sm text-gray-300 py-1 border-t border-gray-800">
-                        <span>{typeOf(w.type).icon} {w.name}</span>
+                        <span>{multi && <span className="text-gray-600 mr-1">L{w.level || 1}</span>}{typeOf(w.type).icon} {w.name}</span>
                         <span className="text-gray-500">{w.power} • {cr(w.bidAmount)}</span>
                       </div>
                     ))}

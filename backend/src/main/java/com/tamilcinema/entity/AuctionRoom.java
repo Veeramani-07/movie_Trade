@@ -28,6 +28,7 @@ public class AuctionRoom {
     private Long startPrice;          // starting price for every item (null = default by item type)
     private Integer bidStep;           // smallest raise allowed
     private Integer extendSeconds;     // seconds added by every bid
+    @Column(length = 2000) private String levels;   // one entry per level: category,language,items,yearFrom,yearTo,order
     @Column(length = 4000) private String lotKeys;   // items used in this auction (so the next one is different)
 
     @Enumerated(EnumType.STRING) private AuctionStatus status = AuctionStatus.WAITING;
@@ -73,6 +74,8 @@ public class AuctionRoom {
     public void setBidStep(Integer bidStep) { this.bidStep = bidStep; }
     public Integer getExtendSeconds() { return extendSeconds; }
     public void setExtendSeconds(Integer extendSeconds) { this.extendSeconds = extendSeconds; }
+    public String getLevels() { return levels; }
+    public void setLevels(String levels) { this.levels = levels; }
     public String getLotKeys() { return lotKeys; }
     public void setLotKeys(String lotKeys) { this.lotKeys = lotKeys; }
     public String getShuffleMode() { return shuffleMode; }

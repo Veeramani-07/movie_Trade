@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { auctionAPI } from '../services/api';
-import { connectWebSocket, subscribeToAuction, disconnectWebSocket } from '../services/websocket';
+import { connectWebSocket, subscribeToAuction, subscribeToAuctionSocial, disconnectWebSocket } from '../services/websocket';
 
 const IMG = 'https://image.tmdb.org/t/p/w500';
 const TYPES = {
@@ -15,6 +15,9 @@ const TYPES = {
 const typeOf = (t) => TYPES[t] || TYPES.MOVIE;
 const cr = n => `₹${n} Cr`;
 const SHUFFLE_LABEL = {
+  NORMAL: 'Normal Shuffle', SMART: 'Smart Shuffle', COMPLETELY_RANDOM: 'Completely Random', CLASSIC_BLIND: 'Classic Blind',
+  REVERSE: 'Reverse Shuffle', DIFFICULTY: 'Difficulty Shuffle', ERA: 'Era Shuffle', BUDGET: 'Budget Shuffle',
+  ACTOR: 'Actor Shuffle', DIRECTOR: 'Director Shuffle',
   RANDOM: 'Random', HIGH_TO_LOW: 'Best first', LOW_TO_HIGH: 'Best last', NEWEST_FIRST: 'Newest first',
   OLDEST_FIRST: 'Oldest first', MIXED_TIERS: 'Strong and weak mix',
 };
@@ -85,6 +88,177 @@ const PlayerPanel = ({ players, me, showItems, quota, levelNo = 1, multi = false
   </div>
 );
 
+const REACTIONS = ['🔥', '😂', '👏', '😮', '😡', '😢', '❤️', '🔨'];
+
+// Reactions float up on every screen, and a small chat. It has its own state, so the auction page is not redrawn for every message.
+const SocialDock = ({ roomCode, token, username, wsLive, socialRef }) => {
+  const [open, setOpen] = useState(false);
+  const [messages, setMessages] = useState([]);
+  const [floating, setFloating] = useState([]);
+  const [text, setText] = useState('');
+  const [unread, setUnread] = useState(0);
+  const [err, setErr] = useState('');
+  const seen = useRef(new Set());
+  const openRef = useRef(false);
+  const endRef = useRef(null);
+
+  useEffect(() => {
+    openRef.current = open;
+    if (open) setUnread(0);
+  }, [open]);
+
+  const flash = useCallback((e, fallback) => {
+    setErr(e?.response?.data?.error || fallback);
+    setTimeout(() => setErr(''), 2000);
+  }, []);
+
+  const addChat = useCallback((m) => {
+    if (seen.current.has(m.id)) return;
+    seen.current.add(m.id);
+    setMessages(ms => [...ms.slice(-99), m]);
+    if (!openRef.current && m.username !== username) setUnread(u => u + 1);
+  }, [username]);
+
+  const addReaction = useCallback((m) => {
+    if (seen.current.has(m.id)) return;
+    seen.current.add(m.id);
+    setFloating(f => [...f.slice(-29), { ...m, left: 8 + Math.random() * 80 }]);
+    setTimeout(() => setFloating(f => f.filter(x => x.id !== m.id)), 2900);
+  }, []);
+
+  // messages that arrive over the WebSocket
+  useEffect(() => {
+    socialRef.current = (m) => {
+      if (m.type === 'CHAT') addChat(m);
+      else if (m.type === 'REACTION') addReaction(m);
+    };
+    return () => { socialRef.current = null; };
+  }, [socialRef, addChat, addReaction]);
+
+  // the last messages when the page opens, and every few seconds only while the WebSocket is down
+  useEffect(() => {
+    let alive = true;
+    const load = () => auctionAPI.chatHistory(roomCode, token)
+      .then(r => { if (alive) (r.data || []).forEach(addChat); }).catch(() => {});
+    load();
+    if (wsLive) return () => { alive = false; };
+    const t = setInterval(load, 4000);
+    return () => { alive = false; clearInterval(t); };
+  }, [roomCode, token, wsLive, addChat]);
+
+  useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }); }, [messages, open]);
+
+  const react = (emoji) => {
+    auctionAPI.react(roomCode, token, emoji).then(r => addReaction(r.data)).catch(e => flash(e, 'Could not send'));
+  };
+
+  const send = () => {
+    const t = text.trim();
+    if (!t) return;
+    auctionAPI.chat(roomCode, token, t).then(r => { addChat(r.data); setText(''); }).catch(e => flash(e, 'Could not send'));
+  };
+
+  return (
+    <>
+      <style>{'@keyframes auctionFloat{0%{transform:translateY(0) scale(.6);opacity:0}12%{opacity:1;transform:translateY(-20px) scale(1)}100%{transform:translateY(-280px) scale(1.15);opacity:0}}'}</style>
+      <div className="pointer-events-none fixed inset-x-0 bottom-16 h-80 overflow-hidden z-40">
+        {floating.map(f => (
+          <div key={f.id} className="absolute flex flex-col items-center" style={{ left: `${f.left}%`, bottom: 0, animation: 'auctionFloat 2.8s ease-out forwards' }}>
+            <span className="text-4xl">{f.emoji}</span>
+            <span className="text-[10px] text-white bg-black/60 rounded px-1">{f.username}</span>
+          </div>
+        ))}
+      </div>
+
+      <div className="fixed bottom-0 inset-x-0 z-40 bg-black/95 border-t border-gray-800 px-3 py-2 flex items-center justify-center gap-1 flex-wrap">
+        {REACTIONS.map(e => (
+          <button key={e} type="button" onClick={() => react(e)} className="text-2xl hover:scale-125 transition-transform px-1" aria-label={`React ${e}`}>{e}</button>
+        ))}
+        <button type="button" onClick={() => setOpen(o => !o)} className="relative ml-2 btn-secondary text-sm py-1 px-3">
+          💬 Chat
+          {unread > 0 && <span className="absolute -top-2 -right-2 bg-red-600 text-white text-xs rounded-full px-1.5">{unread}</span>}
+        </button>
+        {err && <span className="text-red-400 text-xs ml-2">{err}</span>}
+      </div>
+
+      {open && (
+        <div className="fixed bottom-16 right-3 left-3 sm:left-auto sm:w-80 z-50 bg-gray-900 border border-gray-700 rounded-xl shadow-xl flex flex-col" style={{ maxHeight: '60vh' }}>
+          <div className="flex items-center justify-between px-3 py-2 border-b border-gray-800">
+            <span className="text-white text-sm font-semibold">Room chat</span>
+            <button type="button" onClick={() => setOpen(false)} className="text-gray-500 hover:text-white text-sm">✕</button>
+          </div>
+          <div className="flex-1 overflow-y-auto p-3 space-y-1 text-sm" style={{ minHeight: '8rem' }}>
+            {messages.length === 0 && <p className="text-gray-600 text-xs">No messages yet. Say hello 👋</p>}
+            {messages.map(m => (
+              <div key={m.id} className="text-gray-300 break-words">
+                <b className={m.username === username ? 'text-yellow-400' : 'text-blue-400'}>{m.username}</b> {m.text}
+              </div>
+            ))}
+            <div ref={endRef} />
+          </div>
+          <div className="flex gap-2 p-2 border-t border-gray-800">
+            <input className="input-field flex-1 text-sm" value={text} maxLength={200} placeholder="Type a message"
+              onChange={e => setText(e.target.value)} onKeyDown={e => e.key === 'Enter' && send()} />
+            <button type="button" onClick={send} className="btn-primary text-sm px-3">Send</button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+};
+
+const saveFile = (text, filename, type) => {
+  // Excel needs the BOM to show Tamil letters correctly, and the browser removes it while reading
+  const body = type.startsWith('text/csv') && !text.startsWith('\uFEFF') ? `\uFEFF${text}` : text;
+  const url = URL.createObjectURL(new Blob([body], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+};
+
+// Who bought what and for how much. No power points. Works at any time, also after the auction ended.
+const DownloadMenu = ({ roomCode, token, onError }) => {
+  const [open, setOpen] = useState(false);
+  const [note, setNote] = useState('');
+
+  const download = async (format) => {
+    setOpen(false);
+    try {
+      const r = await auctionAPI.results(roomCode, token, format);
+      saveFile(r.data, `auction-${roomCode}-results.${format === 'csv' ? 'csv' : 'txt'}`,
+        format === 'csv' ? 'text/csv;charset=utf-8' : 'text/plain;charset=utf-8');
+    } catch (e) { onError('Could not download the results'); }
+  };
+
+  const copy = async () => {
+    setOpen(false);
+    try {
+      const r = await auctionAPI.results(roomCode, token, 'text');
+      await navigator.clipboard.writeText(r.data);
+      setNote('✓ Copied');
+      setTimeout(() => setNote(''), 1500);
+    } catch (e) { onError('Could not copy the results'); }
+  };
+
+  return (
+    <div className="relative">
+      <button type="button" onClick={() => setOpen(o => !o)} className="text-gray-400 hover:text-white text-sm">{note || '⬇ Results'}</button>
+      {open && (
+        <div className="absolute right-0 mt-2 w-60 bg-gray-900 border border-gray-700 rounded-lg shadow-xl z-50 text-sm overflow-hidden">
+          <button type="button" onClick={() => download('csv')} className="block w-full text-left px-3 py-2 text-gray-200 hover:bg-gray-800">⬇ Download for Excel (CSV)</button>
+          <button type="button" onClick={() => download('text')} className="block w-full text-left px-3 py-2 text-gray-200 hover:bg-gray-800">⬇ Download as text</button>
+          <button type="button" onClick={copy} className="block w-full text-left px-3 py-2 text-gray-200 hover:bg-gray-800">📋 Copy to share (WhatsApp)</button>
+          <p className="px-3 py-2 text-gray-600 text-xs border-t border-gray-800">Items, prices and purse left. No points.</p>
+        </div>
+      )}
+    </div>
+  );
+};
+
 const AuctionRoom = () => {
   const { roomCode: rawCode } = useParams();
   const roomCode = (rawCode || '').toUpperCase();
@@ -111,6 +285,7 @@ const AuctionRoom = () => {
   const [wsLive, setWsLive] = useState(false);
   const [copied, setCopied] = useState(false);
   const [showKey, setShowKey] = useState(false);
+  const socialRef = useRef(null);
   const [keyCopied, setKeyCopied] = useState(false);
 
   const applyState = useCallback((s) => {
@@ -133,7 +308,11 @@ const AuctionRoom = () => {
   useEffect(() => {
     if (!session) return undefined;
     connectWebSocket(
-      () => { setWsLive(true); subscribeToAuction(roomCode, applyState); },
+      () => {
+        setWsLive(true);
+        subscribeToAuction(roomCode, applyState);
+        subscribeToAuctionSocial(roomCode, m => { if (socialRef.current) socialRef.current(m); });
+      },
       () => setWsLive(false)
     );
     return () => disconnectWebSocket();
@@ -234,10 +413,10 @@ const AuctionRoom = () => {
   );
 
   const yearsText = (l) => ((l.yearFrom || l.yearTo) ? `${l.yearFrom || 'Any'} to ${l.yearTo || 'now'}` : 'Any year');
-  const langText = (code) => (code === 'all' ? 'Mixed (all + Hollywood)' : code === 'en' ? 'Hollywood' : (code || '').toUpperCase());
+  const langText = (code) => (code === 'all' ? 'Mixed (Indian + Hollywood)' : code === 'indian' ? 'Indian movies' : code === 'en' ? 'Hollywood' : (code || '').toUpperCase());
 
   return (
-    <div className="min-h-screen bg-black pt-20 pb-10 px-4">
+    <div className="min-h-screen bg-black pt-20 pb-28 px-4">
       <div className="max-w-6xl mx-auto">
         <div className="flex items-center justify-between mb-5 flex-wrap gap-2">
           <div>
@@ -258,6 +437,7 @@ const AuctionRoom = () => {
                 {paused ? '▶ Resume' : '⏸ Pause'}
               </button>
             )}
+            {phase !== 'WAITING' && <DownloadMenu roomCode={roomCode} token={session.token} onError={setError} />}
             {session.key && phase !== 'WAITING' && (
               <button onClick={() => setShowKey(k => !k)} className="text-gray-400 hover:text-yellow-400 text-sm">🔑 Key</button>
             )}
@@ -481,12 +661,14 @@ const AuctionRoom = () => {
               ))}
             </div>
             <div className="flex gap-3 justify-center">
+              <DownloadMenu roomCode={roomCode} token={session.token} onError={setError} />
               <button className="btn-gold" onClick={() => navigate('/auction')}>🔨 New Auction</button>
               <button className="btn-secondary" onClick={() => navigate('/')}>Home</button>
             </div>
           </div>
         )}
       </div>
+      <SocialDock roomCode={roomCode} token={session.token} username={session.username} wsLive={wsLive} socialRef={socialRef} />
     </div>
   );
 };

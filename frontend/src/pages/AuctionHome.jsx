@@ -2,23 +2,25 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { auctionAPI } from '../services/api';
 
-const LANGS = [['all', 'Mixed (all languages + Hollywood)'], ['ta', 'Tamil'], ['te', 'Telugu'], ['ml', 'Malayalam'], ['kn', 'Kannada'], ['hi', 'Hindi'], ['en', 'Hollywood (English)']];
+const LANGS = [['indian', 'Indian movies (all Indian languages)'], ['all', 'Mixed (Indian + Hollywood)'], ['ta', 'Tamil'], ['te', 'Telugu'], ['ml', 'Malayalam'], ['kn', 'Kannada'], ['hi', 'Hindi'], ['en', 'Hollywood (English)']];
 const NOW_YEAR = new Date().getFullYear();
 const YEAR_LIST = Array.from({ length: NOW_YEAR - 1950 + 1 }, (_, i) => String(NOW_YEAR - i));
 const YEAR_FROM = [['', 'Any year'], ...YEAR_LIST.map(y => [y, y])];
 const YEAR_TO = [['', 'Up to now'], ...YEAR_LIST.map(y => [y, y])];
-const SHUFFLES = [
-  ['RANDOM', 'Random'],
-  ['HIGH_TO_LOW', 'Best first'],
-  ['LOW_TO_HIGH', 'Best last (build up)'],
-  ['NEWEST_FIRST', 'Newest first'],
-  ['OLDEST_FIRST', 'Oldest first'],
-  ['MIXED_TIERS', 'Mix of strong and weak'],
+// the same shuffle types as the Blind Ranking game, then a few auction orders
+const BLIND_SHUFFLES = [
+  ['NORMAL', 'Normal Shuffle'], ['SMART', 'Smart Shuffle'], ['COMPLETELY_RANDOM', 'Completely Random'],
+  ['CLASSIC_BLIND', 'Classic Blind'], ['REVERSE', 'Reverse Shuffle'], ['DIFFICULTY', 'Difficulty Shuffle'],
+  ['ERA', 'Era Shuffle'], ['BUDGET', 'Budget Shuffle'], ['ACTOR', 'Actor Shuffle'], ['DIRECTOR', 'Director Shuffle'],
+];
+const AUCTION_ORDERS = [
+  ['HIGH_TO_LOW', 'Best first'], ['LOW_TO_HIGH', 'Best last (build up)'],
+  ['NEWEST_FIRST', 'Newest first'], ['OLDEST_FIRST', 'Oldest first'],
 ];
 
 // one level = its own category, language, items for each player, release years and order
 const newLevel = (language = 'ta') => ({
-  group: 'Classic', categoryId: 'MIXED', language, perPlayer: 3, yearFrom: '', yearTo: '', shuffleMode: 'RANDOM',
+  group: 'Classic', categoryId: 'MIXED', language, perPlayer: 3, yearFrom: '', yearTo: '', shuffleMode: 'NORMAL',
 });
 const MAX_LEVELS = 8;
 
@@ -177,7 +179,9 @@ const AuctionHome = () => {
                       </div>
                       <div className="col-span-2">
                         <label className="text-gray-400 text-xs mb-1 block">Order of items</label>
-                        <select className="input-field" value={l.shuffleMode} onChange={e => updateLevel(i, { shuffleMode: e.target.value })}><Opts options={SHUFFLES} /></select>
+                        <select className="input-field" value={l.shuffleMode} onChange={e => updateLevel(i, { shuffleMode: e.target.value })}><optgroup label="Blind Ranking shuffles"><Opts options={BLIND_SHUFFLES} /></optgroup>
+                          <optgroup label="Auction orders"><Opts options={AUCTION_ORDERS} /></optgroup>
+                        </select>
                       </div>
                     </div>
                   </div>

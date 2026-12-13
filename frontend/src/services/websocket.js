@@ -53,6 +53,16 @@ export const subscribeToAuction = (roomCode, callback) => {
   });
 };
 
+// emoji reactions and chat of an auction room
+export const subscribeToAuctionSocial = (roomCode, callback) => {
+  if (!stompClient?.connected) return;
+  const key = `auction_social_${roomCode}`;
+  if (subscriptions[key]) subscriptions[key].unsubscribe();
+  subscriptions[key] = stompClient.subscribe(`/topic/auction/${roomCode}/social`, msg => {
+    callback(JSON.parse(msg.body));
+  });
+};
+
 export const sendRoomJoin = (roomCode, username) => {
   if (!stompClient?.connected) return;
   stompClient.publish({

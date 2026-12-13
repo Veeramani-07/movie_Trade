@@ -65,12 +65,24 @@ public class AuctionService {
             "visual", new Theme(new String[]{"fantasy", "science", "adventure", "animation", "history", "war"}, new String[0], 68));
     // Indian languages and en = Hollywood (English). "all" (Mixed) means every one of them.
     private static final String[] ALL_LANGUAGES = {"ta", "te", "ml", "kn", "hi", "en"};
+    private static final String[] INDIAN_LANGUAGES = {"ta", "te", "ml", "kn", "hi"};   // "indian": all Indian languages, no Hollywood
     private static final Set<String> SUPPORTED_LANGUAGES = Set.of(ALL_LANGUAGES);
     private static final String KEY_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";   // no 0/O/1/I to avoid mistakes
     private static final int MAX_WRONG_KEYS = 8;                                // then the player is locked for a while
     private static final long LOCK_MS = 10L * 60 * 1000;
     private final Map<String, long[]> wrongKeys = new ConcurrentHashMap<>();    // room|name -> {count, first failure time}
     private final java.security.SecureRandom secureRandom = new java.security.SecureRandom();
+
+    // chat and reactions (kept in memory, the last messages of every room)
+    private static final Map<String, String> REACTIONS = new LinkedHashMap<>();   // without the invisible selector -> shown emoji
+    static {
+        for (String e : new String[]{"🔥", "😂", "👏", "😮", "😡", "😢", "❤️", "🔨"}) REACTIONS.put(e.replace("\uFE0F", ""), e);
+    }
+    private static final int CHAT_MAX_CHARS = 200;
+    private static final int CHAT_KEEP = 100;
+    private final Map<String, Deque<SocialMessage>> chats = new ConcurrentHashMap<>();
+    private final Map<String, Long> lastSocialAt = new ConcurrentHashMap<>();
+    private final java.util.concurrent.atomic.AtomicLong socialSeq = new java.util.concurrent.atomic.AtomicLong();
 
     /** Related genres, with how similar they are to the category (percent). Only used when exact movies run out. */
     private static final Map<String, String[][]> RELATED_GENRES = Map.ofEntries(
@@ -90,7 +102,9 @@ public class AuctionService {
     private static final Map<String, String> TMDB_GENRE_IDS = Map.of(
             "romance", "10749", "action", "28", "comedy", "35", "thriller", "53", "horror", "27",
             "family", "10751", "drama", "18", "animation", "16");
+    // the same shuffle types as the Blind Ranking game, plus a few auction orders
     private static final Set<String> SHUFFLES = Set.of(
+            "NORMAL", "SMART", "COMPLETELY_RANDOM", "CLASSIC_BLIND", "REVERSE", "DIFFICULTY", "ERA", "BUDGET", "ACTOR", "DIRECTOR",
             "RANDOM", "HIGH_TO_LOW", "LOW_TO_HIGH", "NEWEST_FIRST", "OLDEST_FIRST", "MIXED_TIERS");
     private static final Pattern SEQUEL = Pattern.compile(
             "(?i)(\\b[2-9]\\b|\\b(ii|iii|iv)\\b|part|returns|reloaded|chapter|rises|begins|rebirth)");
@@ -165,6 +179,8 @@ public class AuctionService {
         public String subtitle; public Integer power; public Long basePrice; public Integer year;
         public Integer round = 1;   // 2 or more = this item came back because it was unsold
         public String key;          // m:<movie id> or p:<name>, used so the next auction is different
+        public transient String mainActor, mainDirector;   // used by the Actor / Director shuffle only
+        public transient Long budget;                      // used by the Budget shuffle only
     }
 
     public static class SoldItemDto {
@@ -213,6 +229,17 @@ public class AuctionService {
 
     private static class PlansResult {
         List<LevelPlan> plans = new ArrayList<>(); String problem;
+    }
+
+    /** A chat line or an emoji reaction, sent to everyone in the room. */
+    public static class SocialMessage {
+        public String id; public String type;   // CHAT or REACTION
+        public String username; public String text; public String emoji; public Long at;
+    }
+
+    /** A downloadable results file. It never contains the power points. */
+    public static class ResultFile {
+        public String filename; public String contentType; public byte[] bytes;
     }
 
     public static class RejoinRequest {
@@ -1021,6 +1048,9 @@ public class AuctionService {
         l.power = moviePower(m, mean);
         l.year = m.getReleaseDate() == null ? null : m.getReleaseDate().getYear();
         l.key = movieKey(m);
+        l.mainActor = m.getActors() == null || m.getActors().isEmpty() ? null : m.getActors().get(0);
+        l.mainDirector = m.getDirectors() == null || m.getDirectors().isEmpty() ? null : m.getDirectors().get(0);
+        l.budget = m.getBudget();
         String genres = m.getGenres() == null ? "" : m.getGenres().stream().filter(Objects::nonNull)
                 .sorted().limit(2).collect(Collectors.joining(" / "));
         String year = l.year == null ? "" : String.valueOf(l.year);
@@ -1046,9 +1076,9 @@ public class AuctionService {
         Map<String, Integer> map = new HashMap<>();
         try {
             int idx = 0;
-            List<AuctionRoom> recentRooms = "all".equals(language)
+            List<AuctionRoom> recentRooms = ("all".equals(language) || "indian".equals(language))
                     ? auctionRoomRepository.findTop10ByLotKeysIsNotNullOrderByCreatedAtDesc()
-                    : auctionRoomRepository.findTop10ByLanguageInAndLotKeysIsNotNullOrderByCreatedAtDesc(List.of(language, "all"));
+                    : auctionRoomRepository.findTop10ByLanguageInAndLotKeysIsNotNullOrderByCreatedAtDesc(List.of(language, "all", "indian"));
             for (AuctionRoom r : recentRooms) {
                 if (r.getLotKeys() != null)
                     for (String k : r.getLotKeys().split(",")) if (!k.isEmpty()) map.putIfAbsent(k, idx);
@@ -1183,6 +1213,8 @@ public class AuctionService {
     private void warmUp(String roomCode, String language, String categoryId, Integer yf, Integer yt, boolean force) {
         if ("all".equals(language)) {   // Mixed: fetch for every language, Hollywood included
             for (String lg : ALL_LANGUAGES) warmUp(roomCode, lg, categoryId, yf, yt, force, 10);
+        } else if ("indian".equals(language)) {   // Indian movies: every Indian language, no Hollywood
+            for (String lg : INDIAN_LANGUAGES) warmUp(roomCode, lg, categoryId, yf, yt, force, 10);
         } else {
             warmUp(roomCode, language, categoryId, yf, yt, force, 25);
         }
@@ -1334,41 +1366,115 @@ public class AuctionService {
 
     // ── Lot order ─────────────────────────────────────────────────────────────
 
+    /**
+     * The order of the items. The names are the Blind Ranking shuffle types:
+     * NORMAL / COMPLETELY_RANDOM / CLASSIC_BLIND: random.
+     * SMART: strong and lesser known items in turn. REVERSE: the same, but starts with the lesser known.
+     * DIFFICULTY: well known, medium and little known items in turn. ERA: one item from each decade in turn.
+     * BUDGET: small budgets first, big budgets last. ACTOR / DIRECTOR: items of the same lead actor / director together.
+     * Plus the auction orders: HIGH_TO_LOW, LOW_TO_HIGH, NEWEST_FIRST, OLDEST_FIRST.
+     */
     private List<AuctionLotDto> orderLots(List<AuctionLotDto> lots, String mode) {
         List<AuctionLotDto> list = new ArrayList<>(lots);
-        String m = mode == null ? "RANDOM" : mode;
+        String m = mode == null ? "NORMAL" : mode;
         switch (m) {
             case "HIGH_TO_LOW":
                 list.sort((a, b) -> Integer.compare(b.power, a.power));
-                break;
+                return list;
             case "LOW_TO_HIGH":
                 list.sort((a, b) -> Integer.compare(a.power, b.power));
-                break;
+                return list;
             case "NEWEST_FIRST":
                 list.sort((a, b) -> compareYear(b, a));
-                break;
+                return list;
             case "OLDEST_FIRST":
                 list.sort((a, b) -> compareYear(a, b));
-                break;
-            case "MIXED_TIERS": {
+                return list;
+            case "SMART":
+            case "MIXED_TIERS":
+                return tierMix(list, false);
+            case "REVERSE":
+                return tierMix(list, true);
+            case "DIFFICULTY": {
                 list.sort((a, b) -> Integer.compare(b.power, a.power));
-                int half = list.size() / 2;
-                List<AuctionLotDto> high = new ArrayList<>(list.subList(0, half));
-                List<AuctionLotDto> low = new ArrayList<>(list.subList(half, list.size()));
-                Collections.shuffle(high);
-                Collections.shuffle(low);
-                List<AuctionLotDto> mixed = new ArrayList<>();
-                int i = 0, j = 0;
-                while (i < high.size() || j < low.size()) {
-                    if (i < high.size()) mixed.add(high.get(i++));
-                    if (j < low.size()) mixed.add(low.get(j++));
+                int third = Math.max(1, (int) Math.ceil(list.size() / 3.0));
+                List<List<AuctionLotDto>> parts = new ArrayList<>();
+                for (int i = 0; i < list.size(); i += third) {
+                    List<AuctionLotDto> part = new ArrayList<>(list.subList(i, Math.min(list.size(), i + third)));
+                    Collections.shuffle(part);
+                    parts.add(part);
                 }
-                return mixed;
+                List<AuctionLotDto> out = new ArrayList<>();
+                for (int i = 0; i < third; i++)
+                    for (List<AuctionLotDto> part : parts) if (i < part.size()) out.add(part.get(i));
+                return out;
             }
-            default:
+            case "ERA": {
+                Map<Integer, List<AuctionLotDto>> byDecade = new TreeMap<>();
+                for (AuctionLotDto l : list)
+                    byDecade.computeIfAbsent(l.year != null ? (l.year / 10) * 10 : 2000, k -> new ArrayList<>()).add(l);
+                List<List<AuctionLotDto>> decades = new ArrayList<>(byDecade.values());
+                decades.forEach(Collections::shuffle);
+                Collections.shuffle(decades);
+                List<AuctionLotDto> out = new ArrayList<>();
+                int most = decades.stream().mapToInt(List::size).max().orElse(0);
+                for (int i = 0; i < most; i++)
+                    for (List<AuctionLotDto> d : decades) if (i < d.size()) out.add(d.get(i));
+                return out;
+            }
+            case "BUDGET": {
+                List<AuctionLotDto> with = new ArrayList<>(), without = new ArrayList<>();
+                for (AuctionLotDto l : list) (l.budget != null && l.budget > 0 ? with : without).add(l);
+                with.sort(Comparator.comparingLong(l -> l.budget));
+                Collections.shuffle(without);
+                List<AuctionLotDto> out = new ArrayList<>(with);
+                out.addAll(without);
+                return out;
+            }
+            case "ACTOR":
+                return groupedShuffle(list, true);
+            case "DIRECTOR":
+                return groupedShuffle(list, false);
+            default:   // NORMAL, COMPLETELY_RANDOM, CLASSIC_BLIND, RANDOM
                 Collections.shuffle(list);
+                return list;
         }
-        return list;
+    }
+
+    /** Strong half and lesser known half, each shuffled, then taken in turn. */
+    private List<AuctionLotDto> tierMix(List<AuctionLotDto> list, boolean lesserFirst) {
+        list.sort((a, b) -> Integer.compare(b.power, a.power));
+        int half = list.size() / 2;
+        List<AuctionLotDto> strong = new ArrayList<>(list.subList(0, half));
+        List<AuctionLotDto> lesser = new ArrayList<>(list.subList(half, list.size()));
+        Collections.shuffle(strong);
+        Collections.shuffle(lesser);
+        List<AuctionLotDto> first = lesserFirst ? lesser : strong, second = lesserFirst ? strong : lesser;
+        List<AuctionLotDto> out = new ArrayList<>();
+        int i = 0, j = 0;
+        while (i < first.size() || j < second.size()) {
+            if (i < first.size()) out.add(first.get(i++));
+            if (j < second.size()) out.add(second.get(j++));
+        }
+        return out;
+    }
+
+    /** Items of the same lead actor (or director) come one after another. Groups and items inside are shuffled. */
+    private List<AuctionLotDto> groupedShuffle(List<AuctionLotDto> list, boolean byActor) {
+        Map<String, List<AuctionLotDto>> groups = new LinkedHashMap<>();
+        List<AuctionLotDto> unknown = new ArrayList<>();
+        for (AuctionLotDto l : list) {
+            String k = byActor ? l.mainActor : l.mainDirector;
+            if (k == null || k.isEmpty()) unknown.add(l);
+            else groups.computeIfAbsent(k, x -> new ArrayList<>()).add(l);
+        }
+        List<List<AuctionLotDto>> ordered = new ArrayList<>(groups.values());
+        Collections.shuffle(ordered);
+        List<AuctionLotDto> out = new ArrayList<>();
+        for (List<AuctionLotDto> g : ordered) { Collections.shuffle(g); out.addAll(g); }
+        Collections.shuffle(unknown);
+        out.addAll(unknown);
+        return out;
     }
 
     /** a before b when a is older; items without a year (people) go to the end */
@@ -1387,11 +1493,12 @@ public class AuctionService {
         CachedPool c = poolCache.get(key);
         if (c != null && System.currentTimeMillis() - c.at < CACHE_TTL_MS) return c.movies;
         List<MovieResponse> list;
-        if ("all".equals(lang)) {
-            // Mixed: movies of every language we support
+        if ("all".equals(lang) || "indian".equals(lang)) {
+            // Mixed = every language we support (Hollywood too). Indian = the Indian languages only.
+            Set<String> allowed = "all".equals(lang) ? SUPPORTED_LANGUAGES : Set.of(INDIAN_LANGUAGES);
             list = new ArrayList<>();
             for (MovieResponse m : movieService.getMoviesForGame(null, genreId, null, null, true))
-                if (m.getLanguage() != null && SUPPORTED_LANGUAGES.contains(m.getLanguage())) list.add(m);
+                if (m.getLanguage() != null && allowed.contains(m.getLanguage())) list.add(m);
         } else {
             list = new ArrayList<>(movieService.getMoviesForGame(lang, genreId, null, null, true));
         }
@@ -1453,6 +1560,165 @@ public class AuctionService {
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 
+    // ── Reactions, chat and the results file ──────────────────────────────────
+
+    private AuctionPlayer memberOf(AuctionRoom room, String token) {
+        AuctionPlayer p = auctionPlayerRepository.findByPlayerToken(token == null ? "" : token)
+                .orElseThrow(() -> new ResourceNotFoundException("Player not found"));
+        if (!p.getAuctionRoom().getId().equals(room.getId())) throw new IllegalStateException("You are not in this auction");
+        return p;
+    }
+
+    private void throttle(String key, long minGapMs) {
+        long now = System.currentTimeMillis();
+        Long last = lastSocialAt.get(key);
+        if (last != null && now - last < minGapMs) throw new IllegalStateException("Slow down a little");
+        if (lastSocialAt.size() > 5000) lastSocialAt.clear();
+        lastSocialAt.put(key, now);
+    }
+
+    private SocialMessage newSocial(String type, AuctionPlayer p) {
+        SocialMessage m = new SocialMessage();
+        m.id = System.currentTimeMillis() + "-" + socialSeq.incrementAndGet();
+        m.type = type; m.username = p.getUsername(); m.at = System.currentTimeMillis();
+        return m;
+    }
+
+    /** An emoji reaction. The caller sends it to everyone in the room. */
+    public SocialMessage react(String roomCode, String token, String emoji) {
+        AuctionRoom room = findRoom(roomCode);
+        AuctionPlayer p = memberOf(room, token);
+        String shown = emoji == null ? null : REACTIONS.get(emoji.replace("\uFE0F", ""));
+        if (shown == null) throw new IllegalStateException("That reaction is not allowed");
+        throttle(token + "|react", 350);
+        SocialMessage m = newSocial("REACTION", p);
+        m.emoji = shown;
+        return m;
+    }
+
+    /** A chat message. The caller sends it to everyone in the room. */
+    public SocialMessage chat(String roomCode, String token, String text) {
+        AuctionRoom room = findRoom(roomCode);
+        AuctionPlayer p = memberOf(room, token);
+        String clean = text == null ? "" : text.replaceAll("[\\p{Cntrl}\\s]+", " ").trim();
+        if (clean.isEmpty()) throw new IllegalStateException("Type a message first");
+        if (clean.codePointCount(0, clean.length()) > CHAT_MAX_CHARS)
+            clean = clean.substring(0, clean.offsetByCodePoints(0, CHAT_MAX_CHARS));
+        throttle(token + "|chat", 800);
+        SocialMessage m = newSocial("CHAT", p);
+        m.text = clean;
+
+        if (chats.size() > 300) {   // forget rooms that have been quiet for 6 hours
+            long limit = System.currentTimeMillis() - 6L * 60 * 60 * 1000;
+            chats.values().removeIf(d -> d.isEmpty() || d.peekLast().at < limit);
+        }
+        Deque<SocialMessage> d = chats.computeIfAbsent(room.getRoomCode(), k -> new ConcurrentLinkedDeque<>());
+        d.addLast(m);
+        while (d.size() > CHAT_KEEP) d.pollFirst();
+        return m;
+    }
+
+    /** The last chat messages, for a player who just opened the page. */
+    public List<SocialMessage> recentChat(String roomCode, String token) {
+        AuctionRoom room = findRoom(roomCode);
+        memberOf(room, token);
+        Deque<SocialMessage> d = chats.get(room.getRoomCode());
+        if (d == null) return new ArrayList<>();
+        List<SocialMessage> all = new ArrayList<>(d);
+        return all.subList(Math.max(0, all.size() - 50), all.size());
+    }
+
+    private static final Map<String, String> TYPE_ICONS = Map.of(
+            "MOVIE", "🎬", "ACTOR", "🌟", "DIRECTOR", "🎥", "MUSIC", "🎵", "CREW", "🎞️", "PAIR", "💞");
+
+    /**
+     * Who bought what and for how much, built from the saved data, so it works at any time:
+     * during the auction, after it ends, and after a server restart. There are no power points in it.
+     */
+    public ResultFile results(String roomCode, String token, String format) {
+        AuctionRoom room = findRoom(roomCode);
+        memberOf(room, token);
+        List<AuctionPlayer> ps = new ArrayList<>(auctionPlayerRepository.findByAuctionRoomId(room.getId()));
+        ps.sort(Comparator.comparing((AuctionPlayer p) -> !Boolean.TRUE.equals(p.getIsHost())).thenComparing(AuctionPlayer::getUsername, String.CASE_INSENSITIVE_ORDER));
+        List<AuctionBid> bids = new ArrayList<>(auctionBidRepository.findByRoomWithWinner(room.getId()));
+        bids.sort(Comparator.comparingInt((AuctionBid b) -> b.getLevel() == null ? 1 : b.getLevel())
+                .thenComparingInt(b -> b.getMovieSlot() == null ? 0 : b.getMovieSlot()));
+        List<LevelConfig> levels = decodeLevels(room);
+        String status = room.getStatus() == AuctionRoom.AuctionStatus.COMPLETED ? "Finished"
+                : room.getStatus() == AuctionRoom.AuctionStatus.ACTIVE ? "In progress" : "Not started";
+        String when = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"));
+
+        ResultFile f = new ResultFile();
+        String text = "text".equalsIgnoreCase(format)
+                ? resultsText(room, ps, bids, levels, status)
+                : resultsCsv(room, ps, bids, levels, status, when);
+        boolean csv = !"text".equalsIgnoreCase(format);
+        f.filename = "auction-" + room.getRoomCode() + "-results." + (csv ? "csv" : "txt");
+        f.contentType = csv ? "text/csv; charset=UTF-8" : "text/plain; charset=UTF-8";
+        f.bytes = (csv ? "\uFEFF" + text : text).getBytes(java.nio.charset.StandardCharsets.UTF_8);   // BOM so Excel reads Tamil letters
+        return f;
+    }
+
+    private String levelName(List<LevelConfig> levels, Integer level) {
+        int i = (level == null ? 1 : level) - 1;
+        return i >= 0 && i < levels.size() ? AuctionCategories.get(levels.get(i).categoryId).label : "Level " + level;
+    }
+
+    private String resultsCsv(AuctionRoom room, List<AuctionPlayer> ps, List<AuctionBid> bids, List<LevelConfig> levels,
+                              String status, String when) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(csv("Movie Auction")).append(',').append(csv(room.getRoomName())).append('\n');
+        sb.append(csv("Room code")).append(',').append(csv(room.getRoomCode())).append('\n');
+        sb.append(csv("Status")).append(',').append(csv(status)).append('\n');
+        sb.append(csv("Downloaded")).append(',').append(csv(when)).append("\n\n");
+        sb.append("Level,Level name,Player,Item type,Item,Price (Cr)\n");
+        for (AuctionBid b : bids) {
+            sb.append(b.getLevel() == null ? 1 : b.getLevel()).append(',')
+              .append(csv(levelName(levels, b.getLevel()))).append(',')
+              .append(csv(b.getWinner().getUsername())).append(',')
+              .append(csv(b.getItemType() == null ? "MOVIE" : b.getItemType())).append(',')
+              .append(csv(b.getItemName())).append(',')
+              .append(b.getWinningBid() == null ? 0 : b.getWinningBid()).append('\n');
+        }
+        sb.append("\nPlayer,Items bought,Total spent (Cr),Purse left (Cr)\n");
+        for (AuctionPlayer p : ps) {
+            long count = bids.stream().filter(b -> b.getWinner().getId().equals(p.getId())).count();
+            long spent = bids.stream().filter(b -> b.getWinner().getId().equals(p.getId()))
+                    .mapToLong(b -> b.getWinningBid() == null ? 0 : b.getWinningBid()).sum();
+            sb.append(csv(p.getUsername())).append(',').append(count).append(',').append(spent).append(',')
+              .append(p.getRemainingBudget() == null ? 0 : p.getRemainingBudget()).append('\n');
+        }
+        return sb.toString();
+    }
+
+    private String resultsText(AuctionRoom room, List<AuctionPlayer> ps, List<AuctionBid> bids, List<LevelConfig> levels,
+                               String status) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("🔨 ").append(room.getRoomName()).append(" (").append(room.getRoomCode()).append(")\n").append(status).append("\n");
+        for (AuctionPlayer p : ps) {
+            List<AuctionBid> mine = new ArrayList<>();
+            for (AuctionBid b : bids) if (b.getWinner().getId().equals(p.getId())) mine.add(b);
+            long spent = mine.stream().mapToLong(b -> b.getWinningBid() == null ? 0 : b.getWinningBid()).sum();
+            sb.append("\n👤 ").append(p.getUsername()).append("  (spent ₹").append(spent).append(" Cr, left ₹")
+              .append(p.getRemainingBudget() == null ? 0 : p.getRemainingBudget()).append(" Cr)\n");
+            if (mine.isEmpty()) sb.append("  nothing bought yet\n");
+            for (AuctionBid b : mine) {
+                sb.append("  ").append(levels.size() > 1 ? "L" + (b.getLevel() == null ? 1 : b.getLevel()) + " " : "")
+                  .append(TYPE_ICONS.getOrDefault(b.getItemType() == null ? "MOVIE" : b.getItemType(), "🎬")).append(' ')
+                  .append(b.getItemName()).append(" - ₹").append(b.getWinningBid() == null ? 0 : b.getWinningBid()).append(" Cr\n");
+            }
+        }
+        return sb.toString();
+    }
+
+    /** One CSV cell. A cell that starts like a formula gets a ' in front, so names typed by players cannot run in Excel. */
+    private String csv(String value) {
+        String v = value == null ? "" : value;
+        if (!v.isEmpty() && "=+-@\t\r".indexOf(v.charAt(0)) >= 0) v = "'" + v;
+        if (v.contains(",") || v.contains("\"") || v.contains("\n") || v.contains("\r")) v = "\"" + v.replace("\"", "\"\"") + "\"";
+        return v;
+    }
+
     /** The levels typed by the host, cleaned. Without levels, the old single fields make one level. */
     private List<LevelConfig> cleanLevels(CreateAuctionRequest req) {
         List<LevelConfig> src = new ArrayList<>();
@@ -1469,7 +1735,7 @@ public class AuctionService {
         for (LevelConfig in : src) {
             LevelConfig lc = new LevelConfig();
             lc.categoryId = AuctionCategories.exists(in.categoryId) ? in.categoryId : "MIXED";
-            lc.language = in.language != null && (in.language.equals("all") || SUPPORTED_LANGUAGES.contains(in.language)) ? in.language : "ta";
+            lc.language = in.language != null && (in.language.equals("all") || in.language.equals("indian") || SUPPORTED_LANGUAGES.contains(in.language)) ? in.language : "ta";
             lc.itemsPerPlayer = clamp(in.itemsPerPlayer, 1, 15, 5);
             Integer yf = validYear(in.yearFrom), yt = validYear(in.yearTo);
             if (yf != null && yt != null && yf > yt) { Integer t = yf; yf = yt; yt = t; }

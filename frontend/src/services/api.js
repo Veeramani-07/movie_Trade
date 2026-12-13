@@ -71,6 +71,13 @@ export const auctionAPI = {
   bid: (code, token, amount) => api.post(`/auction/${code}/bid`, { amount }, auth(token)),
   pause: (code, token) => api.post(`/auction/${code}/pause`, {}, auth(token)),
   rejoin: (data) => api.post('/auction/rejoin', data),
+  react: (code, token, emoji) => api.post(`/auction/${code}/react`, { emoji }, auth(token)),
+  chat: (code, token, text) => api.post(`/auction/${code}/chat`, { text }, auth(token)),
+  chatHistory: (code, token) => api.get(`/auction/${code}/chat`, auth(token)),
+  // who bought what, no points. format = csv (Excel) or text
+  results: (code, token, format) => api.get(`/auction/${code}/results`, {
+    params: { format }, headers: { 'X-Auction-Token': token }, responseType: 'text', transformResponse: [d => d],
+  }),
   nextLevel: (code, token) => api.post(`/auction/${code}/next-level`, {}, auth(token)),
 };
 

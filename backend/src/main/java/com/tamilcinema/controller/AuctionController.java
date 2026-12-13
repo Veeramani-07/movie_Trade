@@ -23,6 +23,7 @@ public class AuctionController {
     }
 
     public static class BidRequest { public Long amount; }
+    public static class SocialRequest { public String emoji; public String text; }
 
     @GetMapping("/categories")
     public ResponseEntity<List<Map<String, Object>>> categories() {
@@ -87,6 +88,42 @@ public class AuctionController {
         AuctionStateDto state = auctionService.startNextLevel(code, token);
         broadcast(state.roomCode, state);
         return ResponseEntity.ok(state);
+    }
+
+    @PostMapping("/{code}/react")
+    public ResponseEntity<SocialMessage> react(@PathVariable String code,
+                                               @RequestHeader("X-Auction-Token") String token,
+                                               @RequestBody SocialRequest req) {
+        SocialMessage m = auctionService.react(code, token, req.emoji);
+        messagingTemplate.convertAndSend("/topic/auction/" + code.trim().toUpperCase() + "/social", m);
+        return ResponseEntity.ok(m);
+    }
+
+    @PostMapping("/{code}/chat")
+    public ResponseEntity<SocialMessage> chat(@PathVariable String code,
+                                              @RequestHeader("X-Auction-Token") String token,
+                                              @RequestBody SocialRequest req) {
+        SocialMessage m = auctionService.chat(code, token, req.text);
+        messagingTemplate.convertAndSend("/topic/auction/" + code.trim().toUpperCase() + "/social", m);
+        return ResponseEntity.ok(m);
+    }
+
+    @GetMapping("/{code}/chat")
+    public ResponseEntity<List<SocialMessage>> chatHistory(@PathVariable String code,
+                                                           @RequestHeader("X-Auction-Token") String token) {
+        return ResponseEntity.ok(auctionService.recentChat(code, token));
+    }
+
+    /** The results of the auction (who bought what), at any time. format=csv (Excel) or format=text. */
+    @GetMapping("/{code}/results")
+    public ResponseEntity<byte[]> results(@PathVariable String code,
+                                          @RequestHeader("X-Auction-Token") String token,
+                                          @RequestParam(defaultValue = "csv") String format) {
+        ResultFile f = auctionService.results(code, token, format);
+        return ResponseEntity.ok()
+                .header("Content-Type", f.contentType)
+                .header("Content-Disposition", "attachment; filename=\"" + f.filename + "\"")
+                .body(f.bytes);
     }
 
     private void broadcast(String roomCode, AuctionStateDto state) {

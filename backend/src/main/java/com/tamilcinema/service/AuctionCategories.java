@@ -23,7 +23,7 @@ public final class AuctionCategories {
     }
 
     static {
-        final String SEED = "Starter list of well known names. Edit auction-seed.json to change it.";
+        final String SEED = "Names of the cinema that matches the language you pick (Tamil, other South Indian, Bollywood, Hollywood). Edit the auction-seed files to change them.";
         final String DB = "Picked from your movie database using genres.";
         final String RULE = "Picked from your movie database using ratings, votes, revenue or title rules.";
         final String SCENE = "Movies to bid on. Pick the one you think has the best one.";

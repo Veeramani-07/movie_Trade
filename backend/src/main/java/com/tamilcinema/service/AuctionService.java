@@ -121,7 +121,9 @@ public class AuctionService {
     private final Map<String, AuctionState> auctionStates = new ConcurrentHashMap<>();
     private final Map<String, CachedPool> poolCache = new ConcurrentHashMap<>();
     private volatile People peopleCache;
-    private final Map<String, List<String>> seed;
+    // name lists by source: tamil, other (Telugu / Malayalam / Kannada ...), bollywood, hollywood
+    private final Map<String, Map<String, List<String>>> seedBySource;
+    private final Map<String, String> personImages = new ConcurrentHashMap<>();   // name -> TMDB photo ("" = none found)
 
     // background fetching of more movies (one thread, so TMDB is never hit in parallel)
     private final ExecutorService feeder = Executors.newSingleThreadExecutor(r -> {
@@ -145,7 +147,7 @@ public class AuctionService {
         this.movieService = movieService;
         this.actorRepository = actorRepository;
         this.directorRepository = directorRepository;
-        this.seed = loadSeed();
+        this.seedBySource = loadSeed();
     }
 
     // ── DTOs ──────────────────────────────────────────────────────────────────
@@ -177,7 +179,7 @@ public class AuctionService {
     }
 
     public static class AuctionLotDto {
-        public String type; public String name; public String imagePath;
+        public String type; public String name; public volatile String imagePath;
         public String subtitle; public Integer power; public Long basePrice; public Integer year;
         public Integer round = 1;   // 2 or more = this item came back because it was unsold
         public String key;          // m:<movie id> or p:<name>, used so the next auction is different
@@ -491,6 +493,7 @@ public class AuctionService {
         state.bidStep = room.getBidStep() == null ? 1 : room.getBidStep();
         beginLevel(state, 0, System.currentTimeMillis());
         auctionStates.put(room.getRoomCode(), state);
+        lookUpPhotos(plans);   // photos of actors, directors ... appear a few seconds later
 
         return buildStateDto(room.getRoomCode(), room, state);
     }
@@ -810,7 +813,7 @@ public class AuctionService {
 
         switch (cat.kind) {
             case "MIXED":
-                out.lots = mixedLots(pool, stats, db, total, recency, mean);
+                out.lots = mixedLots(pool, stats, db, total, recency, mean, lc.language);
                 break;
             case "MOVIE_ALL":
                 out.lots = movieLots(pool, total, false, recency, mean);
@@ -832,14 +835,14 @@ public class AuctionService {
                 break;
             }
             case "PEOPLE_SEED": {
-                List<Person> persons = seedPersons(cat.arg, db);
+                List<Person> persons = seedPersons(cat.arg, db, lc.language);
                 out.lots = personLots(persons, cat.itemType, baseFor(cat.itemType), stats, cat.label, total,
                         yearActive, out.notices, recency);
                 break;
             }
             case "DIRECTOR": {
                 Map<String, Person> merged = new LinkedHashMap<>();
-                for (Person p : seedPersons("director", db)) merged.putIfAbsent(p.name.toLowerCase(), p);
+                for (Person p : seedPersons("director", db, lc.language)) merged.putIfAbsent(p.name.toLowerCase(), p);
                 for (Director d : db.directors) addDb(merged, d.getName(), d.getProfilePath(), d.getPopularity());
                 out.lots = personLots(new ArrayList<>(merged.values()), "DIRECTOR", 6L, stats, cat.label, total,
                         yearActive, out.notices, recency);
@@ -935,17 +938,17 @@ public class AuctionService {
     }
 
     private List<AuctionLotDto> mixedLots(List<MovieResponse> pool, Map<String, double[]> stats, People db, int total,
-                                          Map<String, Integer> recency, double mean) {
+                                          Map<String, Integer> recency, double mean, String language) {
         int nActors = (int) Math.round(total * 0.3);
         int nDirectors = (int) Math.round(total * 0.2);
 
         Map<String, Person> actors = new LinkedHashMap<>();
         for (String key : List.of("hero", "heroine", "villain", "comedian", "supporting_actor", "supporting_actress"))
-            for (Person p : seedPersons(key, db)) actors.putIfAbsent(p.name.toLowerCase(), p);
+            for (Person p : seedPersons(key, db, language)) actors.putIfAbsent(p.name.toLowerCase(), p);
         for (Actor a : db.actors) addDb(actors, a.getName(), a.getProfilePath(), a.getPopularity());
 
         Map<String, Person> directors = new LinkedHashMap<>();
-        for (Person p : seedPersons("director", db)) directors.putIfAbsent(p.name.toLowerCase(), p);
+        for (Person p : seedPersons("director", db, language)) directors.putIfAbsent(p.name.toLowerCase(), p);
         for (Director d : db.directors) addDb(directors, d.getName(), d.getProfilePath(), d.getPopularity());
 
         List<AuctionLotDto> lots = new ArrayList<>();
@@ -1525,23 +1528,90 @@ public class AuctionService {
         return fresh;
     }
 
-    private List<Person> seedPersons(String key, People db) {
-        List<String> names = new ArrayList<>();
-        if ("singer_all".equals(key)) {
-            names.addAll(seed.getOrDefault("singer_male", List.of()));
-            names.addAll(seed.getOrDefault("singer_female", List.of()));
-        } else {
-            names.addAll(seed.getOrDefault(key, List.of()));
+    /** Which name lists belong to a language: Tamil gets Tamil names, Hindi gets Bollywood names, English gets Hollywood names ... */
+    private List<String> seedSources(String language) {
+        List<String> wanted;
+        switch (language == null ? "" : language) {
+            case "ta": wanted = List.of("tamil"); break;
+            case "te": case "ml": case "kn": wanted = List.of("other"); break;
+            case "hi": wanted = List.of("bollywood"); break;
+            case "en": wanted = List.of("hollywood"); break;
+            case "indian": wanted = List.of("tamil", "other", "bollywood"); break;
+            default: wanted = List.of("tamil", "other", "bollywood", "hollywood"); break;   // Mixed
+        }
+        List<String> have = new ArrayList<>();
+        for (String w : wanted) if (seedBySource.containsKey(w)) have.add(w);
+        return have;
+    }
+
+    /**
+     * The names for a category and language. When several sources are used (Indian, Mixed), one name is taken from
+     * each source in turn, so no cinema takes over the list.
+     */
+    private List<Person> seedPersons(String key, People db, String language) {
+        List<List<String>> lists = new ArrayList<>();
+        for (String src : seedSources(language)) {
+            Map<String, List<String>> m = seedBySource.get(src);
+            List<String> names = new ArrayList<>();
+            if ("singer_all".equals(key)) {   // men and women singers in turn
+                List<String> male = m.getOrDefault("singer_male", List.of()), female = m.getOrDefault("singer_female", List.of());
+                for (int i = 0; i < Math.max(male.size(), female.size()); i++) {
+                    if (i < male.size()) names.add(male.get(i));
+                    if (i < female.size()) names.add(female.get(i));
+                }
+            } else {
+                names.addAll(m.getOrDefault(key, List.of()));
+            }
+            if (!names.isEmpty()) lists.add(names);
         }
         List<Person> out = new ArrayList<>();
-        for (int i = 0; i < names.size(); i++) {
-            Person p = new Person();
-            p.name = names.get(i);
-            p.seedPower = Math.max(55, 96 - i * 3);   // the order in the seed list decides the power
-            p.image = db.imageByName.get(p.name.toLowerCase());
-            out.add(p);
+        Set<String> seen = new HashSet<>();
+        int most = lists.stream().mapToInt(List::size).max().orElse(0);
+        for (int i = 0; i < most; i++) {
+            for (List<String> names : lists) {
+                if (i >= names.size() || !seen.add(names.get(i).toLowerCase())) continue;
+                Person p = new Person();
+                p.name = names.get(i);
+                p.seedPower = Math.max(55, 96 - i * 3);   // the place in its list decides the power
+                p.image = imageFor(p.name, db);
+                out.add(p);
+            }
         }
         return out;
+    }
+
+    private String imageFor(String name, People db) {
+        String k = name.toLowerCase();
+        String img = db.imageByName.get(k);
+        if (img == null) {
+            String c = personImages.get(k);
+            if (c != null && !c.isEmpty()) img = c;
+        }
+        return img;
+    }
+
+    /** Looks up photos of the people in this auction on TMDB in the background (a few seconds after the start). */
+    private void lookUpPhotos(List<LevelPlan> plans) {
+        List<AuctionLotDto> todo = new ArrayList<>();
+        for (LevelPlan plan : plans)
+            for (AuctionLotDto l : plan.lots)
+                if (l.imagePath == null && l.name != null && !"MOVIE".equals(l.type) && !"PAIR".equals(l.type)) todo.add(l);
+        if (todo.isEmpty()) return;
+        feeder.submit(() -> {
+            int looked = 0;
+            for (AuctionLotDto l : todo) {
+                String k = l.name.toLowerCase();
+                String cached = personImages.get(k);
+                if (cached == null) {
+                    if (looked++ >= 60) break;   // never more than 60 lookups for one auction
+                    String path = null;
+                    try { path = movieService.findPersonProfile(l.name); } catch (Exception ignored) { }
+                    cached = path == null ? "" : path;
+                    personImages.put(k, cached);
+                }
+                if (!cached.isEmpty()) l.imagePath = cached;
+            }
+        });
     }
 
     private void addDb(Map<String, Person> map, String name, String image, Double popularity) {
@@ -1553,9 +1623,24 @@ public class AuctionService {
         });
     }
 
-    private Map<String, List<String>> loadSeed() {
-        try (InputStream in = new ClassPathResource("auction-seed.json").getInputStream()) {
-            return new ObjectMapper().readValue(in, new TypeReference<Map<String, List<String>>>() {});
+    private Map<String, Map<String, List<String>>> loadSeed() {
+        Map<String, Map<String, List<String>>> out = new HashMap<>();
+        Map<String, Map<String, List<String>>> structured = readSeed("auction-seed-structured.json");
+        if (structured.containsKey("tamil")) {
+            out.put("tamil", structured.get("tamil"));
+            if (structured.containsKey("other_industries")) out.put("other", structured.get("other_industries"));
+        } else {   // the older single list file is Tamil
+            try (InputStream in = new ClassPathResource("auction-seed.json").getInputStream()) {
+                out.put("tamil", new ObjectMapper().readValue(in, new TypeReference<Map<String, List<String>>>() {}));
+            } catch (Exception ignored) { }
+        }
+        out.putAll(readSeed("auction-seed-world.json"));   // bollywood, hollywood
+        return out;
+    }
+
+    private Map<String, Map<String, List<String>>> readSeed(String file) {
+        try (InputStream in = new ClassPathResource(file).getInputStream()) {
+            return new ObjectMapper().readValue(in, new TypeReference<Map<String, Map<String, List<String>>>>() {});
         } catch (Exception e) {
             return new HashMap<>();
         }

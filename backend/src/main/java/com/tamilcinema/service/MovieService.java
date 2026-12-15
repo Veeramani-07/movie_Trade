@@ -235,6 +235,27 @@ public class MovieService {
         return changed;
     }
 
+    /** The TMDB photo path of a person (actor, director, composer ...), or null when there is no clear match. */
+    public String findPersonProfile(String name) {
+        try {
+            JsonNode res = tmdbService.searchPerson(name);
+            if (res == null || !res.has("results")) return null;
+            String wanted = name.toLowerCase();
+            String close = null;
+            for (JsonNode r : res.get("results")) {
+                if (!r.has("profile_path") || r.get("profile_path").isNull()) continue;
+                String profile = r.get("profile_path").asText();
+                if (profile == null || profile.isEmpty()) continue;
+                String found = r.path("name").asText("").toLowerCase();
+                if (found.equals(wanted)) return profile;   // exact name
+                if (close == null && (found.contains(wanted) || wanted.contains(found))) close = profile;
+            }
+            return close;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     private boolean enrichMovie(Movie movie) {
         try {
             JsonNode details = tmdbService.getMovieDetails(movie.getTmdbId());

@@ -109,6 +109,11 @@ public class TmdbService {
         return get("/discover/movie", params);
     }
 
+    @Cacheable(value = "tmdb", key = "'person_search_' + #name")
+    public JsonNode searchPerson(String name) {
+        return get("/search/person", Map.of("query", name, "language", "en-US"));
+    }
+
     public String getFullImageUrl(String posterPath) {
         if (posterPath == null || posterPath.isEmpty()) return null;
         return imageBaseUrl + posterPath;

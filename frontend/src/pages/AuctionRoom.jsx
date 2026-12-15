@@ -89,6 +89,8 @@ const PlayerPanel = ({ players, me, showItems, quota, levelNo = 1, multi = false
 );
 
 const REACTIONS = ['🔥', '😂', '👏', '😮', '😡', '😢', '❤️', '🔨'];
+// optional: a free Giphy key (developers.giphy.com) turns on the GIF search. Without it, GIF links can still be pasted.
+const GIPHY_KEY = process.env.REACT_APP_GIPHY_KEY || '';
 
 // Reactions float up on every screen, and a small chat. It has its own state, so the auction page is not redrawn for every message.
 const SocialDock = ({ roomCode, token, username, wsLive, socialRef }) => {
@@ -98,6 +100,11 @@ const SocialDock = ({ roomCode, token, username, wsLive, socialRef }) => {
   const [text, setText] = useState('');
   const [unread, setUnread] = useState(0);
   const [err, setErr] = useState('');
+  const [gifOpen, setGifOpen] = useState(false);
+  const [gifQuery, setGifQuery] = useState('');
+  const [gifs, setGifs] = useState([]);
+  const [gifLoading, setGifLoading] = useState(false);
+  const [gifLink, setGifLink] = useState('');
   const seen = useRef(new Set());
   const openRef = useRef(false);
   const endRef = useRef(null);
@@ -152,6 +159,33 @@ const SocialDock = ({ roomCode, token, username, wsLive, socialRef }) => {
     auctionAPI.react(roomCode, token, emoji).then(r => addReaction(r.data)).catch(e => flash(e, 'Could not send'));
   };
 
+  const loadGifs = useCallback(async (q) => {
+    if (!GIPHY_KEY) return;
+    setGifLoading(true);
+    try {
+      const url = q.trim()
+        ? `https://api.giphy.com/v1/gifs/search?api_key=${GIPHY_KEY}&q=${encodeURIComponent(q.trim())}&limit=18&rating=g&lang=en`
+        : `https://api.giphy.com/v1/gifs/trending?api_key=${GIPHY_KEY}&limit=18&rating=g`;
+      const res = await fetch(url);
+      const json = await res.json();
+      setGifs((json.data || []).map(g => ({ id: g.id, preview: g.images.fixed_height_small.url, url: g.images.fixed_height.url })));
+    } catch (e) {
+      setGifs([]);
+    } finally {
+      setGifLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (open && gifOpen && GIPHY_KEY && gifs.length === 0) loadGifs('');
+  }, [open, gifOpen, gifs.length, loadGifs]);
+
+  const sendGif = (url) => {
+    auctionAPI.chat(roomCode, token, '', url)
+      .then(r => { addChat(r.data); setGifOpen(false); setGifLink(''); })
+      .catch(e => flash(e, 'Could not send the GIF'));
+  };
+
   const send = () => {
     const t = text.trim();
     if (!t) return;
@@ -192,11 +226,39 @@ const SocialDock = ({ roomCode, token, username, wsLive, socialRef }) => {
             {messages.map(m => (
               <div key={m.id} className="text-gray-300 break-words">
                 <b className={m.username === username ? 'text-yellow-400' : 'text-blue-400'}>{m.username}</b> {m.text}
+                {m.gif && <img src={m.gif} alt="GIF" loading="lazy" className="mt-1 rounded max-h-40" />}
               </div>
             ))}
             <div ref={endRef} />
           </div>
+          {gifOpen && (
+            <div className="border-t border-gray-800 p-2 space-y-2">
+              {GIPHY_KEY && (
+                <>
+                  <div className="flex gap-2">
+                    <input className="input-field flex-1 text-sm" value={gifQuery} placeholder="Search GIFs"
+                      onChange={e => setGifQuery(e.target.value)} onKeyDown={e => e.key === 'Enter' && loadGifs(gifQuery)} />
+                    <button type="button" onClick={() => loadGifs(gifQuery)} className="btn-secondary text-sm px-3">Go</button>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1 overflow-y-auto" style={{ maxHeight: '9rem' }}>
+                    {gifLoading && <p className="col-span-3 text-gray-500 text-xs">Loading...</p>}
+                    {gifs.map(g => (
+                      <button key={g.id} type="button" onClick={() => sendGif(g.url)} className="rounded overflow-hidden bg-black">
+                        <img src={g.preview} alt="GIF" loading="lazy" className="w-full h-16 object-cover" />
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+              <div className="flex gap-2">
+                <input className="input-field flex-1 text-sm" value={gifLink} placeholder="Or paste a Giphy / Tenor GIF link"
+                  onChange={e => setGifLink(e.target.value)} onKeyDown={e => e.key === 'Enter' && gifLink.trim() && sendGif(gifLink.trim())} />
+                <button type="button" onClick={() => gifLink.trim() && sendGif(gifLink.trim())} className="btn-primary text-sm px-3">GIF</button>
+              </div>
+            </div>
+          )}
           <div className="flex gap-2 p-2 border-t border-gray-800">
+            <button type="button" onClick={() => setGifOpen(g => !g)} className="btn-secondary text-sm px-2" aria-label="GIF">GIF</button>
             <input className="input-field flex-1 text-sm" value={text} maxLength={200} placeholder="Type a message"
               onChange={e => setText(e.target.value)} onKeyDown={e => e.key === 'Enter' && send()} />
             <button type="button" onClick={send} className="btn-primary text-sm px-3">Send</button>

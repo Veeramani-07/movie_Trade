@@ -79,6 +79,8 @@ public class AuctionService {
         for (String e : new String[]{"🔥", "😂", "👏", "😮", "😡", "😢", "❤️", "🔨"}) REACTIONS.put(e.replace("\uFE0F", ""), e);
     }
     private static final int CHAT_MAX_CHARS = 200;
+    // GIFs may come only from these sites (no tracking links, no unknown servers)
+    private static final Set<String> GIF_HOSTS = Set.of("i.giphy.com", "media.giphy.com", "c.tenor.com", "media.tenor.com");
     private static final int CHAT_KEEP = 100;
     private final Map<String, Deque<SocialMessage>> chats = new ConcurrentHashMap<>();
     private final Map<String, Long> lastSocialAt = new ConcurrentHashMap<>();
@@ -235,6 +237,7 @@ public class AuctionService {
     public static class SocialMessage {
         public String id; public String type;   // CHAT or REACTION
         public String username; public String text; public String emoji; public Long at;
+        public String gif;                       // a Giphy or Tenor GIF link, checked by the server
     }
 
     /** A downloadable results file. It never contains the power points. */
@@ -1596,17 +1599,31 @@ public class AuctionService {
         return m;
     }
 
-    /** A chat message. The caller sends it to everyone in the room. */
     public SocialMessage chat(String roomCode, String token, String text) {
+        return chat(roomCode, token, text, null);
+    }
+
+    /** A chat message, with an optional GIF. The caller sends it to everyone in the room. */
+    public SocialMessage chat(String roomCode, String token, String text, String gif) {
         AuctionRoom room = findRoom(roomCode);
         AuctionPlayer p = memberOf(room, token);
         String clean = text == null ? "" : text.replaceAll("[\\p{Cntrl}\\s]+", " ").trim();
-        if (clean.isEmpty()) throw new IllegalStateException("Type a message first");
+
+        String gifUrl = null;
+        if (gif != null && !gif.trim().isEmpty()) {
+            gifUrl = cleanGifUrl(gif);
+            if (gifUrl == null) throw new IllegalStateException("That GIF link is not allowed. Use a GIF from Giphy or Tenor.");
+        } else if (!clean.isEmpty() && clean.indexOf(' ') < 0) {   // the whole message is one GIF link
+            String asGif = cleanGifUrl(clean);
+            if (asGif != null) { gifUrl = asGif; clean = ""; }
+        }
+        if (clean.isEmpty() && gifUrl == null) throw new IllegalStateException("Type a message first");
         if (clean.codePointCount(0, clean.length()) > CHAT_MAX_CHARS)
             clean = clean.substring(0, clean.offsetByCodePoints(0, CHAT_MAX_CHARS));
         throttle(token + "|chat", 800);
         SocialMessage m = newSocial("CHAT", p);
         m.text = clean;
+        m.gif = gifUrl;
 
         if (chats.size() > 300) {   // forget rooms that have been quiet for 6 hours
             long limit = System.currentTimeMillis() - 6L * 60 * 60 * 1000;
@@ -1616,6 +1633,24 @@ public class AuctionService {
         d.addLast(m);
         while (d.size() > CHAT_KEEP) d.pollFirst();
         return m;
+    }
+
+    /** The GIF link if it is a real https GIF/WebP on Giphy or Tenor, else null. */
+    private String cleanGifUrl(String raw) {
+        if (raw == null) return null;
+        String u = raw.trim();
+        if (u.isEmpty() || u.length() > 400) return null;
+        try {
+            java.net.URI uri = new java.net.URI(u);
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getUserInfo() != null || uri.getPort() != -1) return null;
+            String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase();
+            boolean hostOk = GIF_HOSTS.contains(host) || host.matches("media[0-9]*\\.giphy\\.com") || host.matches("media[0-9]*\\.tenor\\.com");
+            String path = uri.getPath() == null ? "" : uri.getPath().toLowerCase();
+            if (!hostOk || !(path.endsWith(".gif") || path.endsWith(".webp"))) return null;
+            return new java.net.URI("https", host, uri.getPath(), uri.getQuery(), null).toString();
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /** The last chat messages, for a player who just opened the page. */

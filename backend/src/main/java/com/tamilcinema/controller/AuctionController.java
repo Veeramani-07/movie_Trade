@@ -23,7 +23,7 @@ public class AuctionController {
     }
 
     public static class BidRequest { public Long amount; }
-    public static class SocialRequest { public String emoji; public String text; }
+    public static class SocialRequest { public String emoji; public String text; public String gif; }
 
     @GetMapping("/categories")
     public ResponseEntity<List<Map<String, Object>>> categories() {
@@ -103,7 +103,7 @@ public class AuctionController {
     public ResponseEntity<SocialMessage> chat(@PathVariable String code,
                                               @RequestHeader("X-Auction-Token") String token,
                                               @RequestBody SocialRequest req) {
-        SocialMessage m = auctionService.chat(code, token, req.text);
+        SocialMessage m = auctionService.chat(code, token, req.text, req.gif);
         messagingTemplate.convertAndSend("/topic/auction/" + code.trim().toUpperCase() + "/social", m);
         return ResponseEntity.ok(m);
     }

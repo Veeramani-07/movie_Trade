@@ -1533,11 +1533,13 @@ public class AuctionService {
         List<String> wanted;
         switch (language == null ? "" : language) {
             case "ta": wanted = List.of("tamil"); break;
-            case "te": case "ml": case "kn": wanted = List.of("other"); break;
+            case "te": wanted = List.of("telugu", "other"); break;
+            case "ml": wanted = List.of("malayalam", "other"); break;
+            case "kn": wanted = List.of("other"); break;
             case "hi": wanted = List.of("bollywood"); break;
             case "en": wanted = List.of("hollywood"); break;
-            case "indian": wanted = List.of("tamil", "other", "bollywood"); break;
-            default: wanted = List.of("tamil", "other", "bollywood", "hollywood"); break;   // Mixed
+            case "indian": wanted = List.of("tamil", "telugu", "malayalam", "other", "bollywood"); break;
+            default: wanted = List.of("tamil", "telugu", "malayalam", "other", "bollywood", "hollywood"); break;   // Mixed
         }
         List<String> have = new ArrayList<>();
         for (String w : wanted) if (seedBySource.containsKey(w)) have.add(w);
@@ -1635,6 +1637,15 @@ public class AuctionService {
             } catch (Exception ignored) { }
         }
         out.putAll(readSeed("auction-seed-world.json"));   // bollywood, hollywood
+        // Telugu and Malayalam have their own hero / heroine / villain lists; every other category falls back to "other"
+        Map<String, Map<String, List<String>>> industries = readSeed("auction-seed-industries.json");
+        for (String lang : new String[]{"telugu", "malayalam"}) {
+            if (!industries.containsKey(lang)) continue;
+            Map<String, List<String>> merged = new HashMap<>();
+            if (out.containsKey("other")) merged.putAll(out.get("other"));
+            merged.putAll(industries.get(lang));
+            out.put(lang, merged);
+        }
         return out;
     }
 

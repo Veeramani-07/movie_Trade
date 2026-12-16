@@ -67,6 +67,8 @@ public class AuctionService {
     private static final String[] ALL_LANGUAGES = {"ta", "te", "ml", "kn", "hi", "en"};
     private static final String[] INDIAN_LANGUAGES = {"ta", "te", "ml", "kn", "hi"};   // "indian": all Indian languages, no Hollywood
     private static final Set<String> SUPPORTED_LANGUAGES = Set.of(ALL_LANGUAGES);
+    // these have name lists for Indian cinema only (no Hollywood list)
+    private static final Set<String> INDIAN_ONLY = Set.of("actor_villain", "actor_comedian", "fun_mother", "fun_father");
     private static final String KEY_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";   // no 0/O/1/I to avoid mistakes
     private static final int MAX_WRONG_KEYS = 8;                                // then the player is locked for a while
     private static final long LOCK_MS = 10L * 60 * 1000;
@@ -121,7 +123,7 @@ public class AuctionService {
     private final Map<String, AuctionState> auctionStates = new ConcurrentHashMap<>();
     private final Map<String, CachedPool> poolCache = new ConcurrentHashMap<>();
     private volatile People peopleCache;
-    // name lists by source: tamil, other (Telugu / Malayalam / Kannada ...), bollywood, hollywood
+    // name lists by cinema: tamil, telugu, malayalam, kannada, hindi, hollywood
     private final Map<String, Map<String, List<String>>> seedBySource;
     private final Map<String, String> personImages = new ConcurrentHashMap<>();   // name -> TMDB photo ("" = none found)
 
@@ -937,23 +939,17 @@ public class AuctionService {
         }
     }
 
+    /** Movies, heroes and heroines of the cinema(s) of the language. Heroes and heroines are taken in turn. */
     private List<AuctionLotDto> mixedLots(List<MovieResponse> pool, Map<String, double[]> stats, People db, int total,
                                           Map<String, Integer> recency, double mean, String language) {
-        int nActors = (int) Math.round(total * 0.3);
-        int nDirectors = (int) Math.round(total * 0.2);
-
+        int nActors = (int) Math.round(total * 0.4);
+        List<Person> heroes = seedPersons("hero", db, language), heroines = seedPersons("heroine", db, language);
         Map<String, Person> actors = new LinkedHashMap<>();
-        for (String key : List.of("hero", "heroine", "villain", "comedian", "supporting_actor", "supporting_actress"))
-            for (Person p : seedPersons(key, db, language)) actors.putIfAbsent(p.name.toLowerCase(), p);
-        for (Actor a : db.actors) addDb(actors, a.getName(), a.getProfilePath(), a.getPopularity());
-
-        Map<String, Person> directors = new LinkedHashMap<>();
-        for (Person p : seedPersons("director", db, language)) directors.putIfAbsent(p.name.toLowerCase(), p);
-        for (Director d : db.directors) addDb(directors, d.getName(), d.getProfilePath(), d.getPopularity());
-
-        List<AuctionLotDto> lots = new ArrayList<>();
-        lots.addAll(pickLots(toLots(new ArrayList<>(actors.values()), "ACTOR", 8L, stats, "Actor"), nActors, recency));
-        lots.addAll(pickLots(toLots(new ArrayList<>(directors.values()), "DIRECTOR", 6L, stats, "Director"), nDirectors, recency));
+        for (int i = 0; i < Math.max(heroes.size(), heroines.size()); i++) {
+            if (i < heroes.size()) actors.putIfAbsent(heroes.get(i).name.toLowerCase(), heroes.get(i));
+            if (i < heroines.size()) actors.putIfAbsent(heroines.get(i).name.toLowerCase(), heroines.get(i));
+        }
+        List<AuctionLotDto> lots = new ArrayList<>(pickLots(toLots(new ArrayList<>(actors.values()), "ACTOR", 8L, stats, "Actor"), nActors, recency));
         lots.addAll(movieLots(pool, total - lots.size(), false, recency, mean));
         return lots;
     }
@@ -1528,18 +1524,18 @@ public class AuctionService {
         return fresh;
     }
 
-    /** Which name lists belong to a language: Tamil gets Tamil names, Hindi gets Bollywood names, English gets Hollywood names ... */
+    /** Which name lists belong to a language: Tamil gets Tamil names, Hindi gets Hindi names, English gets Hollywood names ... */
     private List<String> seedSources(String language) {
         List<String> wanted;
         switch (language == null ? "" : language) {
             case "ta": wanted = List.of("tamil"); break;
-            case "te": wanted = List.of("telugu", "other"); break;
-            case "ml": wanted = List.of("malayalam", "other"); break;
-            case "kn": wanted = List.of("other"); break;
-            case "hi": wanted = List.of("bollywood"); break;
+            case "te": wanted = List.of("telugu"); break;
+            case "ml": wanted = List.of("malayalam"); break;
+            case "kn": wanted = List.of("kannada"); break;
+            case "hi": wanted = List.of("hindi"); break;
             case "en": wanted = List.of("hollywood"); break;
-            case "indian": wanted = List.of("tamil", "telugu", "malayalam", "other", "bollywood"); break;
-            default: wanted = List.of("tamil", "telugu", "malayalam", "other", "bollywood", "hollywood"); break;   // Mixed
+            case "indian": wanted = List.of("tamil", "telugu", "malayalam", "kannada", "hindi"); break;
+            default: wanted = List.of("tamil", "telugu", "malayalam", "kannada", "hindi", "hollywood"); break;   // Mixed
         }
         List<String> have = new ArrayList<>();
         for (String w : wanted) if (seedBySource.containsKey(w)) have.add(w);
@@ -1630,22 +1626,12 @@ public class AuctionService {
         Map<String, Map<String, List<String>>> structured = readSeed("auction-seed-structured.json");
         if (structured.containsKey("tamil")) {
             out.put("tamil", structured.get("tamil"));
-            if (structured.containsKey("other_industries")) out.put("other", structured.get("other_industries"));
         } else {   // the older single list file is Tamil
             try (InputStream in = new ClassPathResource("auction-seed.json").getInputStream()) {
                 out.put("tamil", new ObjectMapper().readValue(in, new TypeReference<Map<String, List<String>>>() {}));
             } catch (Exception ignored) { }
         }
-        out.putAll(readSeed("auction-seed-world.json"));   // bollywood, hollywood
-        // Telugu and Malayalam have their own hero / heroine / villain lists; every other category falls back to "other"
-        Map<String, Map<String, List<String>>> industries = readSeed("auction-seed-industries.json");
-        for (String lang : new String[]{"telugu", "malayalam"}) {
-            if (!industries.containsKey(lang)) continue;
-            Map<String, List<String>> merged = new HashMap<>();
-            if (out.containsKey("other")) merged.putAll(out.get("other"));
-            merged.putAll(industries.get(lang));
-            out.put(lang, merged);
-        }
+        out.putAll(readSeed("auction-seed-industries.json"));   // telugu, malayalam, kannada, hindi, hollywood
         return out;
     }
 
@@ -1867,6 +1853,9 @@ public class AuctionService {
             LevelConfig lc = new LevelConfig();
             lc.categoryId = AuctionCategories.exists(in.categoryId) ? in.categoryId : "MIXED";
             lc.language = in.language != null && (in.language.equals("all") || in.language.equals("indian") || SUPPORTED_LANGUAGES.contains(in.language)) ? in.language : "ta";
+            if ("en".equals(lc.language) && INDIAN_ONLY.contains(lc.categoryId))
+                throw new IllegalStateException("\"" + AuctionCategories.get(lc.categoryId).label
+                        + "\" is for Indian cinema only. Pick Indian movies, Mixed or an Indian language.");
             lc.itemsPerPlayer = clamp(in.itemsPerPlayer, 1, 15, 5);
             Integer yf = validYear(in.yearFrom), yt = validYear(in.yearTo);
             if (yf != null && yt != null && yf > yt) { Integer t = yf; yf = yt; yt = t; }

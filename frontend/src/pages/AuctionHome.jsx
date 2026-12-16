@@ -23,6 +23,8 @@ const newLevel = (language = 'ta') => ({
   group: 'Classic', categoryId: 'MIXED', language, perPlayer: 3, yearFrom: '', yearTo: '', shuffleMode: 'NORMAL',
 });
 const MAX_LEVELS = 8;
+// these categories have names for Indian cinema only
+const INDIAN_ONLY = ['actor_villain', 'actor_comedian', 'fun_mother', 'fun_father'];
 
 // saved in this tab and on this device, so a player who leaves can walk back in
 const saveSession = (code, token, username, key) => {
@@ -158,6 +160,9 @@ const AuctionHome = () => {
                       {items.map(x => <option key={x.id} value={x.id}>{x.label}</option>)}
                     </select>
                     {note && <p className="text-gray-500 text-xs">{note}</p>}
+                    {l.language === 'en' && INDIAN_ONLY.includes(l.categoryId) && (
+                      <p className="text-red-400 text-xs">This category is for Indian cinema only. Pick an Indian language, Indian movies or Mixed.</p>
+                    )}
                     <div className="grid grid-cols-2 gap-3">
                       <div>
                         <label className="text-gray-400 text-xs mb-1 block">Language</label>

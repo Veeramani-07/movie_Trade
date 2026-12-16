@@ -23,25 +23,22 @@ public final class AuctionCategories {
     }
 
     static {
-        final String SEED = "Names of the cinema that matches the language you pick (Tamil, other South Indian, Bollywood, Hollywood). Edit the auction-seed files to change them.";
+        final String SEED = "Actors and actresses of the cinema that matches the language you pick. Edit the auction-seed files to change the names.";
+        final String INDIAN = "Indian cinema only (Tamil, Telugu, Malayalam, Kannada, Hindi). " + SEED;
         final String DB = "Picked from your movie database using genres.";
         final String RULE = "Picked from your movie database using ratings, votes, revenue or title rules.";
         final String SCENE = "Movies to bid on. Pick the one you think has the best one.";
 
         String G1 = "Classic";
-        add("MIXED", G1, "Mixed: movies + actors + directors", "MIXED", "", "MIXED", "A bit of everything.");
+        add("MIXED", G1, "Mixed: movies + heroes + heroines", "MIXED", "", "MIXED", "Movies, heroes and heroines of the cinema you pick.");
 
         String G2 = "1. Actor & Actress";
         add("actor_hero", G2, "Best Hero", "PEOPLE_SEED", "hero", "ACTOR", SEED);
         add("actor_heroine", G2, "Best Heroine", "PEOPLE_SEED", "heroine", "ACTOR", SEED);
-        add("actor_villain", G2, "Best Villain", "PEOPLE_SEED", "villain", "ACTOR", SEED);
-        add("actor_comedian", G2, "Best Comedian", "PEOPLE_SEED", "comedian", "ACTOR", SEED);
-        add("actor_supporting", G2, "Best Supporting Actor", "PEOPLE_SEED", "supporting_actor", "ACTOR", SEED);
-        add("actress_supporting", G2, "Best Supporting Actress", "PEOPLE_SEED", "supporting_actress", "ACTOR", SEED);
-        add("actor_debut", G2, "Best Debut Actor", "PEOPLE_SEED", "debut_actor", "ACTOR", SEED);
-        add("actress_debut", G2, "Best Debut Actress", "PEOPLE_SEED", "debut_actress", "ACTOR", SEED);
-        add("actor_dancer", G2, "Best Dancer", "PEOPLE_SEED", "dancer", "ACTOR", SEED);
-        add("actor_action", G2, "Best Action Hero", "PEOPLE_SEED", "action_hero", "ACTOR", SEED);
+        add("actor_villain", G2, "Best Villain", "PEOPLE_SEED", "villain", "ACTOR", INDIAN);
+        add("actor_comedian", G2, "Best Comedian", "PEOPLE_SEED", "comedian", "ACTOR", INDIAN);
+        add("fun_mother", G2, "Best Mother", "PEOPLE_SEED", "mother", "ACTOR", INDIAN);
+        add("fun_father", G2, "Best Father", "PEOPLE_SEED", "father", "ACTOR", INDIAN);
 
         String G3 = "2. Movie";
         add("movie_best", G3, "Best Movie", "MOVIE_ALL", "", "MOVIE", "Top rated movies.");
@@ -64,39 +61,22 @@ public final class AuctionCategories {
         add("uniq_psych", G4, "Psychological", "MOVIE_THEME", "psychological", "MOVIE", THEME + "Thrillers mixed with mystery, drama, horror or sci-fi.");
         add("uniq_visual", G4, "Visual Masterpieces", "MOVIE_THEME", "visual", "MOVIE", "Approximate: we cannot see visuals, so these are well reviewed fantasy, sci-fi, adventure, animation, history and war movies.");
 
-        String G5 = "4. Technical";
-        add("tech_director", G5, "Best Director", "DIRECTOR", "director", "DIRECTOR", "Starter list plus directors from your database.");
-        add("tech_cinematographer", G5, "Best Cinematographer", "PEOPLE_SEED", "cinematographer", "CREW", SEED);
-        add("tech_editor", G5, "Best Editor", "PEOPLE_SEED", "editor", "CREW", SEED);
-        add("tech_screenwriter", G5, "Best Screenwriter", "PEOPLE_SEED", "screenwriter", "CREW", SEED);
-        add("tech_action_choreo", G5, "Best Action Choreographer", "PEOPLE_SEED", "action_choreographer", "CREW", SEED);
-        add("tech_art", G5, "Best Art Director", "PEOPLE_SEED", "art_director", "CREW", SEED);
-        add("tech_vfx", G5, "Best VFX", "PEOPLE_SEED", "vfx", "CREW", SEED);
-        add("tech_costume", G5, "Best Costume Designer", "PEOPLE_SEED", "costume", "CREW", SEED);
+        String G5 = "4. Special & Fun";
+        add("fun_interval", G5, "Best Interval Block", "MOVIE_ALL", "", "MOVIE", SCENE);
+        add("fun_climax", G5, "Best Climax", "MOVIE_ALL", "", "MOVIE", SCENE);
+        add("fun_twist", G5, "Best Twist", "MOVIE_ALL", "", "MOVIE", SCENE);
+        add("fun_intro", G5, "Best Intro Scene", "MOVIE_ALL", "", "MOVIE", SCENE);
 
-        String G6 = "5. Special & Fun";
-        add("fun_pair", G6, "Best On-Screen Pair", "PEOPLE_SEED", "pair", "PAIR", SEED);
-        add("fun_father", G6, "Best Father Character", "PEOPLE_SEED", "father", "ACTOR", "Bid on the actors who played it best. " + SEED);
-        add("fun_mother", G6, "Best Mother Character", "PEOPLE_SEED", "mother", "ACTOR", "Bid on the actors who played it best. " + SEED);
-        add("fun_friend", G6, "Best Friend Character", "PEOPLE_SEED", "friend", "ACTOR", "Bid on the actors who played it best. " + SEED);
-        add("fun_police", G6, "Best Police Character", "PEOPLE_SEED", "police", "ACTOR", "Bid on the actors who played it best. " + SEED);
-        add("fun_villain_entry", G6, "Best Villain Entry", "PEOPLE_SEED", "villain", "ACTOR", "Bid on the villains with the best entries. " + SEED);
-        add("fun_interval", G6, "Best Interval Block", "MOVIE_ALL", "", "MOVIE", SCENE);
-        add("fun_climax", G6, "Best Climax", "MOVIE_ALL", "", "MOVIE", SCENE);
-        add("fun_twist", G6, "Best Twist", "MOVIE_ALL", "", "MOVIE", SCENE);
-        add("fun_intro", G6, "Best Intro Scene", "MOVIE_ALL", "", "MOVIE", SCENE);
-
-        String G7 = "6. Challenge";
-        add("ch_100cr", G7, "100 Crore Movie", "MOVIE_METRIC", "HUNDRED_CR", "MOVIE", "Revenue about 12 million USD or more (about 100 crore rupees). " + RULE);
-        add("ch_highest", G7, "Highest Collection Movie", "MOVIE_METRIC", "HIGHEST_COLLECTION", "MOVIE", "Highest revenue first.");
-        add("ch_one_hit", G7, "One-Hit Wonder Actor", "ACTOR_ONE_HIT", "", "ACTOR", "Actors with only one film in your database.");
-        add("ch_debut_movie", G7, "Best Debut Movie", "MOVIE_METRIC", "DEBUT", "MOVIE", "Movies by directors with only one film in your database.");
-        add("ch_remake", G7, "Best Remake Movie", "MOVIE_METRIC", "REMAKE", "MOVIE", "Approximate: looks for the word remake in the description.");
-        add("ch_sequel", G7, "Best Sequel", "MOVIE_METRIC", "SEQUEL", "MOVIE", "Approximate: looks for part numbers in the title.");
-        add("ch_franchise", G7, "Best Franchise", "MOVIE_METRIC", "SEQUEL", "MOVIE", "Approximate: looks for part numbers in the title.");
-        add("ch_flop_good", G7, "Best Flop but Good Movie", "MOVIE_METRIC", "FLOP_GOOD", "MOVIE", "Good ratings but revenue below budget.");
-        add("ch_underrated", G7, "Best Underrated Movie", "MOVIE_METRIC", "UNDERRATED", "MOVIE", "Good ratings, fewer votes.");
-        add("ch_multistarrer", G7, "Best Multi-Starrer", "MOVIE_METRIC", "MULTISTAR", "MOVIE", "Movies with 3 or more stars in your database.");
+        String G6 = "5. Challenge";
+        add("ch_100cr", G6, "100 Crore Movie", "MOVIE_METRIC", "HUNDRED_CR", "MOVIE", "Revenue about 12 million USD or more (about 100 crore rupees). " + RULE);
+        add("ch_highest", G6, "Highest Collection Movie", "MOVIE_METRIC", "HIGHEST_COLLECTION", "MOVIE", "Highest revenue first.");
+        add("ch_debut_movie", G6, "Best Debut Movie", "MOVIE_METRIC", "DEBUT", "MOVIE", "Movies by directors with only one film in your database.");
+        add("ch_remake", G6, "Best Remake Movie", "MOVIE_METRIC", "REMAKE", "MOVIE", "Approximate: looks for the word remake in the description.");
+        add("ch_sequel", G6, "Best Sequel", "MOVIE_METRIC", "SEQUEL", "MOVIE", "Approximate: looks for part numbers in the title.");
+        add("ch_franchise", G6, "Best Franchise", "MOVIE_METRIC", "SEQUEL", "MOVIE", "Approximate: looks for part numbers in the title.");
+        add("ch_flop_good", G6, "Best Flop but Good Movie", "MOVIE_METRIC", "FLOP_GOOD", "MOVIE", "Good ratings but revenue below budget.");
+        add("ch_underrated", G6, "Best Underrated Movie", "MOVIE_METRIC", "UNDERRATED", "MOVIE", "Good ratings, fewer votes.");
+        add("ch_multistarrer", G6, "Best Multi-Starrer", "MOVIE_METRIC", "MULTISTAR", "MOVIE", "Movies with 3 or more stars in your database.");
     }
 
     public static boolean exists(String id) { return id != null && BY_ID.containsKey(id); }
